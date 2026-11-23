@@ -81,7 +81,7 @@ def parse_arguments(_args):
     # ?
     aux_params.add_argument('--skip-raster', action='store_true', default=False, help='Skip raster image generation (no GDAL/go-pmtiles required)')
     # tmp
-    aux_params.add_argument('--tmp-dir', type=str, help='Temporary directory (default: <out_dir>/tmp). Also exported as TMPDIR to every command, so tools that spill to the system temp directory (e.g. punkst tile-op) write here instead of /tmp')
+    aux_params.add_argument('--tmp-dir', type=str, help='Temporary directory (default: <out_dir>/tmp). Also passed to punkst tile-op as --temp-dir for its spill files')
     aux_params.add_argument('--keep-intermediate-files', action='store_true', default=False, help='Keep intermediate files instead of cleaning up')
     # img
     aux_params.add_argument('--transparent-below', type=int, help='Set pixels below this value to transparent for dark background (range: 0~255)')
@@ -939,6 +939,7 @@ def run_cartload2(_args):
                 f"--out {out_join_pixel_prefix}",
                 f"--annotate-pts {in_tiled} --icol-x 0 --icol-y 1 --icol-feature 2 --anno-keep-all --null-k NA --null-p NA",
                 f"--threads {args.threads}",
+                f"--temp-dir '{args.tmp_dir}'",
                 f"--in {join_pixel_bins[0]} --binary",
                 f"--merge-emb " + " ".join([ join_pixel_bins[i] + ".bin" for i in range(1, len(join_pixel_bins)) ]),
                 f"--merge-keep-all",
@@ -951,6 +952,7 @@ def run_cartload2(_args):
                 f"--out {out_join_pixel_prefix}",
                 f"--annotate-pts {in_tiled} --icol-x 0 --icol-y 1 --icol-feature 2 --anno-keep-all --null-k NA --null-p NA",
                 f"--threads {args.threads}",
+                f"--temp-dir '{args.tmp_dir}'",
                 f"--in {join_pixel_bins[0]} --binary",
                 f"--emb-prefix " + join_pixel_ids[0]
             ])
@@ -1102,9 +1104,7 @@ def run_cartload2(_args):
 
     ## write makefile
     make_f = os.path.join(args.out_dir, args.makefn)
-    # Tools that spill to the system temp directory (punkst tile-op's per-thread spill
-    # files, sort) honour TMPDIR, which would otherwise be /tmp.
-    mm.write_makefile(make_f, env={"TMPDIR": os.path.abspath(args.tmp_dir)})
+    mm.write_makefile(make_f)
 
     execute_makefile(make_f, dry_run=args.dry_run, restart=args.restart, n_jobs=args.n_jobs)
 

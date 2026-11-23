@@ -140,7 +140,7 @@ cartloader run_ficture2_multi \
 - `--dry-run` (flag): Write the Makefile and print the commands only.
 - `--restart` (flag): Ignore existing outputs and rerun all steps.
 - `--threads` (int): Max threads per job (default: 8).
-- `--tmp-dir` (str): Temporary directory (default: `<out-dir>/tmp`). It is also exported as `TMPDIR` to every command, so tools that spill to the system temp directory (punkst, `sort`) write there instead of `/tmp`.
+- `--tmp-dir` (str): Temporary directory (default: `<out-dir>/tmp`). Passed to punkst `multisample-prepare` and `pixel-decode` as `--temp-dir`, and to `sort` as `-T` (unless `--sort` already sets `-T`).
 - `--n-jobs` (int): Parallel Makefile jobs (default: 2).
 - `--makefn` (str): Makefile name under `--out-dir` (default: `run_ficture2_multi.mk`).
 
@@ -154,7 +154,7 @@ cartloader run_ficture2_multi \
 - `--R` (str): R binary checked unless UMAPs are skipped (default: `R`); the UMAP scripts run with `Rscript` from the `PATH`.
 
 ??? note "Temporary files"
-    `multisample-prepare` uses `<out-dir>/tmp`; `lda4hex` uses `<out-dir>/<model_id>_lda4hex` (joint) and `samples/<sample>/<sample>.<model_id>_lda4hex` (projection); `pixel-decode` uses `<out-dir>/tmp/<sample>_<model_id>_pixel`. The UMAP R scripts run with `TMPDIR` set to `<prefix>_create_umap`, `<prefix>_draw_umap` and `<prefix>_draw_umap_single`, where `<prefix>` is `<out-dir>/<model_id>` (shared) or `samples/<sample>/<sample>.<model_id>` (per sample). These directories are removed when their step finishes.
+    `multisample-prepare` uses `<tmp-dir>`; `lda4hex` uses `<out-dir>/<model_id>_lda4hex` (joint) and `samples/<sample>/<sample>.<model_id>_lda4hex` (projection); `pixel-decode` uses `<tmp-dir>/<sample>_<model_id>_pixel`. `<tmp-dir>` is `--tmp-dir` (default `<out-dir>/tmp`). The UMAP R scripts run with `TMPDIR` set to `<prefix>_create_umap`, `<prefix>_draw_umap` and `<prefix>_draw_umap_single`, where `<prefix>` is `<out-dir>/<model_id>` (shared) or `samples/<sample>/<sample>.<model_id>` (per sample). These directories are removed when their step finishes.
 
 ---
 ## Output

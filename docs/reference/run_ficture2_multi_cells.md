@@ -161,7 +161,7 @@ The per-sample cluster scatter (`.leiden.xy.*`, the source of the cell-point lay
     - `--dry-run` (flag): Write the Makefile and print the commands only.
     - `--restart` (flag): Ignore existing outputs and rerun all steps.
     - `--threads` (int): Max threads per job (default: 8).
-    - `--tmp-dir` (str): Temporary directory (default: `<out-dir>/tmp`). It is also exported as `TMPDIR` to every command, so tools that spill to the system temp directory (punkst, `sort`) write there instead of `/tmp`.
+    - `--tmp-dir` (str): Temporary directory (default: `<out-dir>/tmp`). punkst `pixel-decode` uses `<tmp-dir>/<sample>.<out-prefix>.pixel` as its `--temp-dir`, and `sort` gets `<tmp-dir>` as `-T` (unless `--sort` already sets `-T`).
     - `--n-jobs` (int): Parallel Makefile jobs (default: 2).
     - `--makefn` (str): Makefile name under `--out-dir` (default: `run_ficture2_multi_cells.<out-prefix>.mk`).
 
@@ -193,4 +193,4 @@ Per sample, in `samples/<sample>/` with prefix `<sample>.<p>`:
 Both manifests are written when the Makefile is generated.
 
 ??? note "Temporary files"
-    `lda4hex` uses `<out-dir>/<p>.lda_lda4hex` and `samples/<sample>/<sample>.<p>.lda_lda4hex`; `pixel-decode` uses `samples/<sample>/<sample>.<p>.pixel.tmp`. The R scripts use the system temporary directory.
+    `lda4hex` uses `<out-dir>/<p>.lda_lda4hex` and `samples/<sample>/<sample>.<p>.lda_lda4hex`; `pixel-decode` uses `<tmp-dir>/<sample>.<p>.pixel` (`<tmp-dir>` is `--tmp-dir`, default `<out-dir>/tmp`). The R scripts use the system temporary directory.

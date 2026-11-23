@@ -181,6 +181,7 @@ def make_direct_pmtiles_cmd(args, ficture2bin, out_prefix, tiled_prefix, feature
     ] + _gene_bin_flags(args, feature_count_tsv, gene_bin_info) + [
         "--out", shlex.quote(out_prefix),
         "--threads", str(args.threads),
+        "--temp-dir", shlex.quote(args.tmp_dir),
     ]
     if len(join_pixel_bins) > 1:
         parts.extend(["--merge-emb"] + [shlex.quote(f"{x}.bin") for x in join_pixel_bins[1:]])
@@ -227,6 +228,7 @@ def make_compact_pmtiles_cmd(args, ficture2bin, out_prefix, tiled_prefix, featur
     ] + _gene_bin_flags(args, feature_count_tsv, gene_bin_info) + [
         "--out", shlex.quote(out_prefix),
         "--threads", str(args.threads),
+        "--temp-dir", shlex.quote(args.tmp_dir),
     ] + _ext_col_flags(layout)
     return " ".join(parts)
 

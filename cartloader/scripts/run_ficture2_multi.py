@@ -1,7 +1,7 @@
 import sys, os, gzip, argparse, logging, shutil, subprocess, inspect, json
 import pandas as pd
 from cartloader.utils.minimake import minimake
-from cartloader.utils.utils import cmd_separator, scheck_app, add_param_to_cmd, read_minmax, flexopen, execute_makefile, write_dict_to_file
+from cartloader.utils.utils import cmd_separator, scheck_app, sort_cmd, add_param_to_cmd, read_minmax, flexopen, execute_makefile, write_dict_to_file
 from cartloader.utils.ficture2_helper import (
     define_lda_runs,
     define_decode_runs,
@@ -25,7 +25,7 @@ def parse_arguments(_args):
     run_params.add_argument('--dry-run', action='store_true', default=False, help='Generate the Makefile, and print commands without executing them')
     run_params.add_argument('--restart', action='store_true', default=False, help='Ignore existing outputs and start from the beginning')
     run_params.add_argument('--threads', type=int, default=8, help='Maximum number of threads per job (default: 8)')
-    run_params.add_argument('--tmp-dir', type=str, default=None, help='Temporary directory, exported as TMPDIR to every command so tools that spill to the system temp directory (punkst, sort) write here instead of /tmp (default: <out-dir>/tmp)')
+    run_params.add_argument('--tmp-dir', type=str, default=None, help='Temporary directory passed to punkst multisample-prepare and pixel-decode as --temp-dir, and to sort as -T unless --sort already sets one (default: <out-dir>/tmp)')
     run_params.add_argument('--max-ram-gb', type=float, default=64, help='Best-effort RAM target (decimal GB) passed to punkst pixel-decode --max-ram-gb; not a hard limit, applies per pixel-decode job. Set 0 to disable (default: 64)')
     run_params.add_argument('--n-jobs', type=int, default=2, help='Number of parallel jobs to run (default: 2)')
     run_params.add_argument('--makefn', type=str, default="run_ficture2_multi.mk", help='File name of Makefile to write (default: run_ficture2_multi.mk)')
@@ -183,7 +183,7 @@ def prepare_cmd(args, ficture2bin, widths=()):
         f"--icol-feature {args.colidx_feature-1}",
         f"--icol-int {args.colidx_count-1}",
         f"--skip 1 --skip-last-is-header",
-        f"--temp-dir '{args.out_dir}/tmp'",
+        f"--temp-dir '{args.tmp_dir}'",
         f"--tile-size {args.tile_size}",
         f"--tile-buffer {args.tile_buffer}",
         f"--threads {args.threads}",
@@ -422,7 +422,7 @@ def add_lda_training_target(mm, args, ficture2bin, n_factor, train_width, model_
     # 4) DE
     cmds = cmd_separator([], f" LDA DE/report for {train_width}um and {n_factor} factors...")
     cmds.append(f"'{args.spatula}' diffexp-model-matrix --tsv1 '{lda_model_matrix}' --out '{lda_de}' --min-count {args.de_min_ct_per_feature} --max-pval {args.de_max_pval} --min-fc {args.de_min_fold}")
-    cmds.append(f"({args.gzip} -cd '{lda_de}.de.marginal.tsv.gz' | head -1 | sed 's/^Feature/gene/'; {args.gzip} -cd '{lda_de}.de.marginal.tsv.gz' | tail -n +2 | sort -k 2,2n -k 3,3gr;) > '{lda_de}'")
+    cmds.append(f"({args.gzip} -cd '{lda_de}.de.marginal.tsv.gz' | head -1 | sed 's/^Feature/gene/'; {args.gzip} -cd '{lda_de}.de.marginal.tsv.gz' | tail -n +2 | {sort_cmd(args.sort, args.tmp_dir)} -k 2,2n -k 3,3gr;) > '{lda_de}'")
     cmds.append(f"rm -f '{lda_de}.de.marginal.tsv.gz'")
     #cmds.append(f"{ficture2de} --input {lda_model_matrix} --output {lda_de} --feature_label Feature --min_ct_per_feature {args.min_ct_per_feature} --max_pval_output {args.de_max_pval} --min_fold_output {args.de_min_fold}")
     cmd = " ".join([
@@ -500,6 +500,7 @@ def add_pixel_decode_target_per_sample(mm, args, ficture2bin, ficture2report, mo
     #decode_fit_bin = f"{decode_prefix}.bin"
     #decode_fit_tsv = f"{decode_prefix}.tsv"
     decode_de = f"{decode_prefix}.bulk_chisq.tsv"
+    decode_temp_dir = os.path.join(args.tmp_dir, f"{sample}_{decode_id}")
 
     cmds = cmd_separator([], f"Performing pixel-decode, ID {decode_id} for sample {sample}...")
     cmds.append(f"touch '{decode_prefix}.bin.begin'")
@@ -508,7 +509,7 @@ def add_pixel_decode_target_per_sample(mm, args, ficture2bin, ficture2report, mo
         f"--model '{model_path}'",
         f"--in-tsv '{args.out_dir}/samples/{sample}/{sample}.tiled.tsv'",
         f"--in-index '{args.out_dir}/samples/{sample}/{sample}.tiled.index'",
-        f"--temp-dir '{args.out_dir}/tmp/{sample}_{decode_id}'",
+        f"--temp-dir '{decode_temp_dir}'",
         f"--out-pref '{decode_prefix}'",
         f"--icol-x {args.colidx_x-1}",
         f"--icol-y {args.colidx_y-1}",
@@ -533,7 +534,7 @@ def add_pixel_decode_target_per_sample(mm, args, ficture2bin, ficture2report, mo
 
     cmds = cmd_separator([], f"Performing post-decode tasks, ID {decode_id} for sample {sample}...")
     cmds.append(f"'{args.spatula}' diffexp-model-matrix --tsv1 '{decode_postcount}.gz' --out '{decode_de}' --min-count {args.de_min_ct_per_feature} --max-pval {args.de_max_pval} --min-fc {args.de_min_fold}")
-    cmds.append(f"({args.gzip} -cd '{decode_de}.de.marginal.tsv.gz' | head -1 | sed 's/^Feature/gene/'; {args.gzip} -cd '{decode_de}.de.marginal.tsv.gz' | tail -n +2 | {args.sort} -k 2,2n -k 3,3gr;) > '{decode_de}'")
+    cmds.append(f"({args.gzip} -cd '{decode_de}.de.marginal.tsv.gz' | head -1 | sed 's/^Feature/gene/'; {args.gzip} -cd '{decode_de}.de.marginal.tsv.gz' | tail -n +2 | {sort_cmd(args.sort, args.tmp_dir)} -k 2,2n -k 3,3gr;) > '{decode_de}'")
     cmds.append(f"rm -f '{decode_de}.de.marginal.tsv.gz'")
 
     cmd = " ".join([
@@ -965,7 +966,7 @@ def run_ficture2_multi(_args):
         sys.exit(1)
 
     make_f = os.path.join(args.out_dir, args.makefn)
-    mm.write_makefile(make_f, env={"TMPDIR": os.path.abspath(args.tmp_dir)})
+    mm.write_makefile(make_f)
 
     execute_makefile(make_f, dry_run=args.dry_run, restart=args.restart, n_jobs=args.n_jobs)
 

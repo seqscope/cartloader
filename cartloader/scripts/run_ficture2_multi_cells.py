@@ -2,7 +2,7 @@ import sys, os, gzip, argparse, logging, shutil, subprocess, inspect, json
 from venv import logger
 import pandas as pd
 from cartloader.utils.minimake import minimake
-from cartloader.utils.utils import cmd_separator, scheck_app, add_param_to_cmd, read_minmax, flexopen, execute_makefile
+from cartloader.utils.utils import cmd_separator, scheck_app, sort_cmd, add_param_to_cmd, read_minmax, flexopen, execute_makefile
 from cartloader.utils.geometry_helper import iter_geojson_cell_centroids, CENTROID_SUPPORTED_FORMATS
 from cartloader.scripts.feature_select import feature_select
 
@@ -17,7 +17,7 @@ def parse_arguments(_args):
     run_params.add_argument('--dry-run', action='store_true', default=False, help='Generate the Makefile, and print commands without executing them')
     run_params.add_argument('--restart', action='store_true', default=False, help='Ignore existing outputs and start from the beginning')
     run_params.add_argument('--threads', type=int, default=8, help='Maximum number of threads per job (default: 8)')
-    run_params.add_argument('--tmp-dir', type=str, default=None, help='Temporary directory, exported as TMPDIR to every command so tools that spill to the system temp directory (punkst, sort) write here instead of /tmp (default: <out-dir>/tmp)')
+    run_params.add_argument('--tmp-dir', type=str, default=None, help='Temporary directory; punkst pixel-decode gets <tmp-dir>/<sample>.<out-prefix>.pixel as --temp-dir, and sort gets it as -T unless --sort already sets one (default: <out-dir>/tmp)')
     run_params.add_argument('--max-ram-gb', type=float, default=64, help='Best-effort RAM target (decimal GB) passed to punkst pixel-decode --max-ram-gb; not a hard limit, applies per pixel-decode job. Set 0 to disable (default: 64)')
     run_params.add_argument('--n-jobs', type=int, default=2, help='Number of parallel jobs to run (default: 2)')
     run_params.add_argument('--makefn', type=str, help='File name of Makefile to write (default: run_ficture2_multi.mk)')
@@ -370,7 +370,7 @@ def run_ficture2_multi_cells(_args):
             cmd = f"{args.spatula} merge-sptsv --list {samp_listf} --out {sptsv_prefix}"
             cmds.append(cmd)
         ## randomize SPTSV file
-        cmd = f"sort -k 1,1 {sptsv_prefix}.tsv > {sptsv_prefix}.randomized.tsv"
+        cmd = f"{sort_cmd(args.sort, args.tmp_dir)} -k 1,1 {sptsv_prefix}.tsv > {sptsv_prefix}.randomized.tsv"
         cmds.append(cmd)
         cmds.append(f"[ -f {sptsv_prefix}.randomized.tsv ] && touch {sptsv_prefix}.done" )
         mm.add_target(f"{sptsv_prefix}.done", deps, cmds)
@@ -754,13 +754,13 @@ def run_ficture2_multi_cells(_args):
         model_tsv = f"{lda_prefix}.model.tsv"
         cmd = f"{args.spatula} diffexp-model-matrix --tsv1 '{model_tsv}' --out '{lda_prefix}.model' --min-count {args.de_min_ct_per_feature} --max-pval {args.de_max_pval} --min-fc {args.de_min_fold}"
         cmds.append(cmd)
-        cmds.append(f"({args.gzip} -cd {lda_prefix}.model.de.marginal.tsv.gz | head -1 | sed 's/^Feature/gene/'; {args.gzip} -cd {lda_prefix}.model.de.marginal.tsv.gz | tail -n +2 | {args.sort} -k 2,2n -k 3,3gr;) > {lda_prefix}.model.de.tsv")
+        cmds.append(f"({args.gzip} -cd {lda_prefix}.model.de.marginal.tsv.gz | head -1 | sed 's/^Feature/gene/'; {args.gzip} -cd {lda_prefix}.model.de.marginal.tsv.gz | tail -n +2 | {sort_cmd(args.sort, args.tmp_dir)} -k 2,2n -k 3,3gr;) > {lda_prefix}.model.de.tsv")
         cmds.append(f"rm -f '{lda_prefix}.model.de.marginal.tsv.gz'")
 
         ## perform DE test on the cell pseudobulk matrix
         cmd = f"{args.spatula} diffexp-model-matrix --tsv1 '{pseudobulk_prefix}.tsv' --out '{pseudobulk_prefix}' --min-count {args.de_min_ct_per_feature} --max-pval {args.de_max_pval} --min-fc {args.de_min_fold}"
         cmds.append(cmd)
-        cmds.append(f"({args.gzip} -cd {pseudobulk_prefix}.de.marginal.tsv.gz | head -1 | sed 's/^Feature/gene/'; {args.gzip} -cd {pseudobulk_prefix}.de.marginal.tsv.gz | tail -n +2 | {args.sort} -k 2,2n -k 3,3gr;) > {pseudobulk_prefix}.de.tsv")
+        cmds.append(f"({args.gzip} -cd {pseudobulk_prefix}.de.marginal.tsv.gz | head -1 | sed 's/^Feature/gene/'; {args.gzip} -cd {pseudobulk_prefix}.de.marginal.tsv.gz | tail -n +2 | {sort_cmd(args.sort, args.tmp_dir)} -k 2,2n -k 3,3gr;) > {pseudobulk_prefix}.de.tsv")
         cmds.append(f"rm -f '{pseudobulk_prefix}.de.marginal.tsv.gz'")
 
         ## create factor report for cluster annotation
@@ -793,7 +793,7 @@ def run_ficture2_multi_cells(_args):
             cmd = f"{args.spatula} diffexp-model-matrix --tsv1 '{sample_pseudobulk_prefix}.tsv' --out '{sample_pseudobulk_prefix}' --min-count {args.de_min_ct_per_feature} --max-pval {args.de_max_pval} --min-fc {args.de_min_fold}"
             cmds.append(cmd)
 
-            cmds.append(f"({args.gzip} -cd {sample_pseudobulk_prefix}.de.marginal.tsv.gz | head -1 | sed 's/^Feature/gene/'; {args.gzip} -cd {sample_pseudobulk_prefix}.de.marginal.tsv.gz | tail -n +2 | {args.sort} -k 2,2n -k 3,3gr;) > {sample_pseudobulk_prefix}.de.tsv")
+            cmds.append(f"({args.gzip} -cd {sample_pseudobulk_prefix}.de.marginal.tsv.gz | head -1 | sed 's/^Feature/gene/'; {args.gzip} -cd {sample_pseudobulk_prefix}.de.marginal.tsv.gz | tail -n +2 | {sort_cmd(args.sort, args.tmp_dir)} -k 2,2n -k 3,3gr;) > {sample_pseudobulk_prefix}.de.tsv")
             cmds.append(f"rm -f '{sample_pseudobulk_prefix}.de.marginal.tsv.gz'")
 
             cmd = " ".join([
@@ -834,12 +834,13 @@ def run_ficture2_multi_cells(_args):
             fit_n_move = int(fit_width / args.anchor_resolution)  ## as in run_ficture2_multi's pixel decode
             decode_id = f"p{fit_width}_a{args.anchor_resolution}"
             model_path= modelf
+            decode_temp_dir = os.path.join(args.tmp_dir, f"{sample_id}.{args.out_prefix}.pixel")
             cmd = " ".join([
                 ficture2bin, "pixel-decode",
                 f"--model '{model_path}'",
                 f"--in-tsv '{sample_prefix}.tsv'",
                 f"--in-index '{sample_prefix}.index'",
-                f"--temp-dir '{decode_prefix}.tmp'",
+                f"--temp-dir '{decode_temp_dir}'",
                 f"--out '{decode_prefix}.tsv'",
                 f"--icol-x {args.colidx_x-1}",
                 f"--icol-y {args.colidx_y-1}",
@@ -1015,7 +1016,7 @@ def run_ficture2_multi_cells(_args):
         sys.exit(1)
     
     make_f = os.path.join(args.out_dir, args.makefn)
-    mm.write_makefile(make_f, env={"TMPDIR": os.path.abspath(args.tmp_dir)})
+    mm.write_makefile(make_f)
 
     execute_makefile(make_f, dry_run=args.dry_run, restart=args.restart, n_jobs=args.n_jobs)
 
