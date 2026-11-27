@@ -1674,6 +1674,8 @@ def cmd_cartload(fic_sample_dir, cart_dir, sid, cfg, cell_params):
              f"--fic-dir {fic_sample_dir}", f"--out-dir {cart_dir}",
              f"--id {sid}", f"--n-jobs {res['n_jobs']}", f"--threads {res['threads']}",
              "--colname-count count", "--gzip pigz"]
+    if res.get("max_ram_gb"):   # also bounds the punkst tile-op jobs of packaging
+        parts.append(f"--max-ram-gb {res['max_ram_gb']}")
     if cell_params:
         parts.append("--in-cell-params " + " ".join(cell_params))
     parts.extend(pmtiles_backend_flags(cart))
@@ -1728,6 +1730,8 @@ def cmd_cartload_multi(fic_dir, cart_root, multi_id, cfg):
              f"--fic-dir {fic_dir}", f"--out-dir {cart_root}", f"--id {multi_id}",
              f"-j {res['n_jobs']}", f"--threads {res['threads']}",
              "--colname-count count", "--gzip pigz"]
+    if res.get("max_ram_gb"):   # also bounds the punkst tile-op jobs of packaging
+        parts.append(f"--max-ram-gb {res['max_ram_gb']}")
     parts.extend(pmtiles_backend_flags(cart))
     if cart.get("sge_scale"):
         parts.append(f"--sge-scale {cart['sge_scale']}")
@@ -2607,9 +2611,11 @@ def parse_arguments(_args):
     r.add_argument("-j", "--n-jobs", type=int, default=1, help="Parallel jobs (default: 1)")
     r.add_argument("--threads", type=int, default=4, help="Threads per job (default: 4)")
     r.add_argument("--max-ram-gb", type=float, default=None,
-                   help="Best-effort RAM target (decimal GB) for each punkst pixel-decode job, passed to "
-                        "run_ficture2_multi and run_ficture2_multi_cells (default: their own, 64; 0 disables). "
-                        "Not a hard limit; with -j N up to N decode jobs may run at once")
+                   help="Best-effort RAM target (decimal GB) for each punkst pixel-decode job (passed to "
+                        "run_ficture2_multi and run_ficture2_multi_cells; default: their own, 64; 0 disables) "
+                        "and, when given, each punkst tile-op job of packaging (run_cartload2 / "
+                        "run_cartload2_multi; default: no target). Not a hard limit; with -j N up to N "
+                        "such jobs may run at once")
     r.add_argument("--makefn", type=str, default="run_together.mk", help="Master Makefile name")
     r.add_argument("--only", type=str, help="Comma-separated stages to run exclusively (ingest,ficture,cells,cartload,images,anno,upload)")
     r.add_argument("--skip", type=str, help="Comma-separated stages to skip")

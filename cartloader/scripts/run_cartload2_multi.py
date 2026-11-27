@@ -23,7 +23,7 @@ aux_args = {
         "transparent_below", "transparent_above",
     ],
     "env": ["gzip", "pmtiles", "gdal_translate", "gdaladdo", "tippecanoe", "spatula", "pmpoint", "ficture2"],
-    "run": ["restart", "threads", "log", "log_suffix", "n_jobs"],
+    "run": ["restart", "threads", "max_ram_gb", "log", "log_suffix", "n_jobs"],
 }
 
 
@@ -39,6 +39,7 @@ def parse_arguments(_args):
     run_params.add_argument('--makefn', type=str, default="run_cartload2_multi.mk", help='Name of the generated Makefile')
     run_params.add_argument('-j', '--n-jobs', type=int, default=1, help='Parallel jobs, applied to both samples (outer) and each per-sample run_cartload2 (inner, e.g. parallel bins in run_tsv2pmtiles); lower it if this oversubscribes (default: 1)')
     run_params.add_argument('--threads', type=int, default=None, help='Threads per job (forwarded to run_cartload2)')
+    run_params.add_argument('--max-ram-gb', type=float, default=None, help='Best-effort RAM target (decimal GB) for each punkst tile-op job (forwarded to run_cartload2). Not a hard limit; with -j N several tile-op jobs may run at once. Unset or 0 leaves tile-op without a target')
     run_params.add_argument('--log', action='store_true', default=False, help='Write logs to a file under the output directory')
     run_params.add_argument('--log-suffix', type=str, default=None, help='Suffix for the log filename')
 

@@ -126,6 +126,13 @@ def infer_tiled_query_layout(tiled_prefix, colname_feature="gene", colname_count
     }
 
 
+def max_ram_flags(args):
+    """punkst tile-op --max-ram-gb flag from args.max_ram_gb (a best-effort RAM target in
+    decimal GB); empty when it is unset or 0, leaving tile-op without a target."""
+    max_ram_gb = getattr(args, "max_ram_gb", None)
+    return ["--max-ram-gb", str(max_ram_gb)] if max_ram_gb else []
+
+
 def _pmtiles_format_flags(args):
     """punkst tile-op flags selecting the point tile format (args.tile_format, MVT by
     default). The feature property is named `gene`, as on the pmpoint/tippecanoe routes."""
@@ -182,7 +189,7 @@ def make_direct_pmtiles_cmd(args, ficture2bin, out_prefix, tiled_prefix, feature
         "--out", shlex.quote(out_prefix),
         "--threads", str(args.threads),
         "--temp-dir", shlex.quote(args.tmp_dir),
-    ]
+    ] + max_ram_flags(args)
     if len(join_pixel_bins) > 1:
         parts.extend(["--merge-emb"] + [shlex.quote(f"{x}.bin") for x in join_pixel_bins[1:]])
         parts.append("--merge-keep-all")
@@ -229,7 +236,7 @@ def make_compact_pmtiles_cmd(args, ficture2bin, out_prefix, tiled_prefix, featur
         "--out", shlex.quote(out_prefix),
         "--threads", str(args.threads),
         "--temp-dir", shlex.quote(args.tmp_dir),
-    ] + _ext_col_flags(layout)
+    ] + max_ram_flags(args) + _ext_col_flags(layout)
     return " ".join(parts)
 
 

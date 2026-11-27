@@ -6,7 +6,7 @@ from cartloader.utils.minimake import minimake
 from cartloader.utils.utils import cmd_separator, scheck_app, create_custom_logger, load_file_to_dict, write_dict_to_file, read_minmax, flexopen, execute_makefile, valid_and_touch_cmd
 from cartloader.utils.cartload_helper import copy_rgb_tsv, render_umap_cmd, umap_tippecanoe_cmd
 from cartloader.utils.ficture2_helper import ficture2_params_to_factor_assets
-from cartloader.utils.ficture2_helper_patch import (infer_tiled_query_layout, make_direct_pmtiles_cmd, make_direct_pmtiles_pyramid_cmd,
+from cartloader.utils.ficture2_helper_patch import (max_ram_flags, infer_tiled_query_layout, make_direct_pmtiles_cmd, make_direct_pmtiles_pyramid_cmd,
     make_dummy_factor_cmds, make_compact_pmtiles_cmd, make_index_filter_cmd)
 
 def parse_arguments(_args):
@@ -26,6 +26,7 @@ def parse_arguments(_args):
     run_params.add_argument('--makefn', type=str, default="run_cartload2.mk", help='Name of the generated Makefile (default: run_cartload2.mk)')
     run_params.add_argument('--n-jobs', type=int, default=1, help='Number of parallel jobs to run (default: 1)')
     run_params.add_argument('--threads', type=int, default=4, help='Maximum number of threads per job for tippecanoe (default: 4)')
+    run_params.add_argument('--max-ram-gb', type=float, default=None, help='Best-effort RAM target (decimal GB) passed to every punkst tile-op command as --max-ram-gb; not a hard limit, applies per tile-op job. Unset or 0 leaves tile-op without a target (default: none)')
     run_params.add_argument('--log', action='store_true', default=False, help='Write logs to a file under the output directory')
     run_params.add_argument('--log-suffix', type=str, default=".log", help='Suffix for the log filename; final path is <out_dir>_cartload<suffix> (default: .log)')
 
@@ -940,6 +941,7 @@ def run_cartload2(_args):
                 f"--annotate-pts {in_tiled} --icol-x 0 --icol-y 1 --icol-feature 2 --anno-keep-all --null-k NA --null-p NA",
                 f"--threads {args.threads}",
                 f"--temp-dir '{args.tmp_dir}'",
+                " ".join(max_ram_flags(args)),
                 f"--in {join_pixel_bins[0]} --binary",
                 f"--merge-emb " + " ".join([ join_pixel_bins[i] + ".bin" for i in range(1, len(join_pixel_bins)) ]),
                 f"--merge-keep-all",
@@ -953,6 +955,7 @@ def run_cartload2(_args):
                 f"--annotate-pts {in_tiled} --icol-x 0 --icol-y 1 --icol-feature 2 --anno-keep-all --null-k NA --null-p NA",
                 f"--threads {args.threads}",
                 f"--temp-dir '{args.tmp_dir}'",
+                " ".join(max_ram_flags(args)),
                 f"--in {join_pixel_bins[0]} --binary",
                 f"--emb-prefix " + join_pixel_ids[0]
             ])
