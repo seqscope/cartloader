@@ -70,7 +70,7 @@ It operates on a **local `--cartl-dir`** or an already-uploaded **`--s3-dir`** (
 ---
 ## Skipping and reusing annotations
 
-- Factors that already carry an `alias` or `alias_ai` key (`--yaml-key-skip`) are skipped, so reruns only annotate new factors. Factors without a `de` entry are skipped, except in `--deep` mode when they have a model (`model` or `post`) entry.
+- Factors that already carry an `alias` or `alias_ai` key (`--yaml-key-skip`) are skipped, so reruns only annotate new factors. With `--overwrite`, factors that carry `alias_ai` are annotated again and their alias files replaced; a factor with a manual `alias` is still skipped. Factors without a `de` entry are skipped, except in `--deep` mode when they have a model (`model` or `post`) entry.
 - Pass `--reuse-results-from <dir>` to copy alias TSVs from `<dir>` instead of calling the AI, e.g., to propagate one hand-checked sample to a cohort. In `--multi-sample` mode it applies only to the shared (root) pass; the sample propagation always reuses the shared results just written.
 
 ---
@@ -108,6 +108,7 @@ It operates on a **local `--cartl-dir`** or an already-uploaded **`--s3-dir`** (
 - `--backup-suffix` (str): Suffix of the pre-update catalog copy (default: `.bak`).
 - `--yaml-key-store` (str): Factor key that records the alias file (default: `alias_ai`).
 - `--yaml-key-skip` (list of str): Factor keys that mark an annotated factor (default: `alias alias_ai`).
+- `--overwrite` (flag): Annotate again the factors that already carry the `--yaml-key-store` key (`alias_ai`). Factors with any other `--yaml-key-skip` key are still skipped.
 
 **S3 (with `--s3-dir`):**
 

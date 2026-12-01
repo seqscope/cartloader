@@ -116,7 +116,7 @@ The `catalog.yaml` plus its PMTiles is the deployable CartoScope asset. A joint 
 ## Resume, Re-run, and Publish
 
 - **Resume after a failure:** re-run the same command (or `make -f .../run_together.mk -j N`). Completed stages are skipped via their flag files.
-- **Run part of the pipeline:** `--only ingest,ficture` or `--skip images`. Excluded upstream stages are assumed already done.
+- **Run part of the pipeline:** `--only ingest,ficture-hex` or `--skip images`. Excluded upstream stages are assumed already done.
 - **Force a clean rebuild:** `--restart` (`make -B`).
 - **Publish (opt-in):** AI annotation and S3 upload are separate flags: `--anno` or `--anno-deep` (with `--tissue`/`--organism`) and `--s3-upload`. See [Publishing](../../reference/run_together.md#publishing).
 

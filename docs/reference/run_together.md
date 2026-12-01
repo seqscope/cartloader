@@ -69,7 +69,7 @@ docker run --rm -v /data:/data -v /work:/work hyunminkang/cartloader:latest \
 
 - **Resume:** re-run the same command (or `make -f OUT/run_together.mk -j N`). Completed steps are skipped via flag files in `OUT/mk/`.
 - **Changed settings are not detected:** the flag files do not record parameters. After changing one, delete the affected `mk/*.done` files (and those of later stages), or use `--restart`.
-- `--only ingest,ficture` / `--skip images` — run a subset. Excluded upstream stages are assumed done (their prerequisites are pruned so `make` does not fail). When `ingest` is not selected, the transcript-source check is skipped too, since a resumed run reuses the converted transcripts.
+- `--only ingest,ficture-hex` / `--skip images` — run a subset. Excluded upstream stages are assumed done (their prerequisites are pruned so `make` does not fail). When `ingest` is not selected, the transcript-source check is skipped too, since a resumed run reuses the converted transcripts.
 - `--restart` — rebuild everything (`make -B`).
 - `--dry-run` — write the Makefile and print the commands (`make -n`) without executing. Planning still writes the list files under `OUT/tsv/`.
 
@@ -107,15 +107,31 @@ Publishing is **opt-in** and **CLI-only** (there is no config block for it). Two
 
 A joint run annotates the shared factors **once** at the `cartl/` root (`--multi-sample`) and reuses them in every sample. Factors that already carry `alias` (e.g. from a cell analysis `alias` file) or `alias_ai` are skipped.
 
+#### Redoing the annotation (`--redo-anno`)
+
+Once a run is annotated, repeating the command does nothing: the annotation is marked done, and `anno_cartload_folder` skips every factor that already has `alias_ai`. To annotate an existing output again, for example to switch between `--anno` and `--anno-deep` or to another model, repeat the original command with the new annotation options and add `--redo-anno`:
+
+```bash
+cartloader run_together <original options> --anno-deep --redo-anno --only anno,upload
+```
+
+- The annotation always re-runs and replaces the earlier AI annotations (`alias_ai`). Manual `alias` labels are kept. With `--anno-deep` the model is always asked again, even when a saved response matches the request.
+- With `--s3-upload`, the upload re-runs after it and sends only the files that changed (see below).
+- `--only anno,upload` leaves every earlier stage untouched. Without it, `make` also re-runs any earlier stage that is out of date. Add `--dry-run` first to see what would run.
+- Pass the original `--batch` when the first upload was in an earlier month. The default is the current month, which is a different S3 destination, so everything would be uploaded again there.
+- Do not use `--restart` for this: it rebuilds every selected stage.
+
 ### S3 upload (`--s3-upload`)
 
-Each packaged sample directory is copied to
+The files listed in each packaged sample directory's `catalog.yaml` are uploaded with `aws s3 sync` to
 
 ```
 <s3-prefix>/batch=<batch>/<collection>/<packaged directory name>/
 ```
 
 For a joint run, `multi-catalog.yaml` and the shared factor files are also uploaded to the parent `<s3-prefix>/batch=<batch>/<collection>/`, so its relative pointers resolve.
+
+A file is uploaded only when it is missing on S3, differs in size from the S3 copy, or is newer locally. Repeating an upload therefore sends just the files that changed. Nothing is deleted on S3. The upload fails, before sending anything, if a file listed in the catalog is missing locally.
 
 | Option | Default |
 |--------|---------|
@@ -124,7 +140,7 @@ For a joint run, `multi-catalog.yaml` and the shared factor files are also uploa
 | `--collection` | single-sample `--out-dir` run: the out-dir's **parent** basename · joint `--out-dir` run: the out-dir basename · `--out-root` run: the out-root basename |
 | `--aws-profile` | `default` |
 | `--aws` | `aws` |
-| `--s3-jobs` | `4` (parallel copies per upload) |
+| `--s3-jobs` | deprecated and ignored (`aws s3 sync` parallelizes on its own) |
 
 For example, a single-sample run with `--out-dir /work/projA/lung` uploads `cartl/lung-rep1/` to `s3://cartostore/data/batch=<YYYY_MM>/projA/lung-rep1/`.
 
@@ -150,7 +166,7 @@ Grouped as in `cartloader run_together --help`. A CLI flag wins over the same se
 | `--threads` | `4` | Each command's `--threads`, unless the config sets `resources.threads`. |
 | `--max-ram-gb` | `64` (the FICTURE commands' own) | Best-effort RAM target in decimal GB for each pixel-decode job, passed to `run_ficture2_multi` and `run_ficture2_multi_cells` (`resources.max_ram_gb`); `0` disables it. When set, it is also passed to `run_cartload2` / `run_cartload2_multi`, which give it to every punkst `tile-op` job (no target by default). It is not a hard limit, and with `-j N` up to N such jobs can run at once. Unlike `-j` / `--threads`, the CLI value wins over the config. |
 | `--makefn` | `run_together.mk` | Master Makefile name. |
-| `--only` | all | Comma-separated stages to run exclusively (`ingest,ficture,cells,cartload,images,anno,upload`). |
+| `--only` | all | Comma-separated stages to run exclusively (`ingest,ficture-hex,ficture-cells,cartload,images,anno,upload`). `ficture-hex` fits the FICTURE model on hexagons and `ficture-cells` on cells; both decode pixels. The earlier names `ficture` and `cells` are still accepted. |
 | `--skip` | none | Comma-separated stages to skip. |
 | `--skip-image-errors` | off | Tolerate an unreadable/corrupt OME-TIFF in a single-channel image import: it is skipped with a warning and left out of the catalog instead of failing the run. See [Image Modalities](./run_together_images.md#what-a-row-runs). |
 | `--allow-unknown-config-keys` | off | Ignore, instead of rejecting, unrecognized keys in `--config` (top-level keys, sample keys, closed-schema blocks, and sample roles the platform cannot consume). See [Specifying Inputs → Validation](./run_together_inputs.md#validation-of-config-keys). |
@@ -268,7 +284,7 @@ The three `--pmtiles-*` flags are mutually exclusive, and one given on the comma
 
 ### Publish
 
-`--anno`, `--anno-deep`, `--tissue`, `--organism`, `--anno-api-type`, `--anno-model`, `--anno-effort`, `--anno-threads`, `--s3-upload`, `--collection`, `--batch`, `--s3-prefix`, `--aws-profile`, `--aws`, `--s3-jobs` — see [Publishing](#publishing).
+`--anno`, `--anno-deep`, `--redo-anno`, `--tissue`, `--organism`, `--anno-api-type`, `--anno-model`, `--anno-effort`, `--anno-threads`, `--s3-upload`, `--collection`, `--batch`, `--s3-prefix`, `--aws-profile`, `--aws`, `--s3-jobs` — see [Publishing](#publishing).
 
 ---
 ## Output

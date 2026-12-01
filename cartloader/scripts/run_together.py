@@ -1112,10 +1112,30 @@ def resolve_sample(raw, cfg):
     }
 
 
+# Pipeline stages, in order, as named in --only / --skip. Both FICTURE stages fit a model and
+# decode pixels; they differ in the unit the model is fitted on (hexagons or cells). The code
+# and the mk/*.done markers keep the earlier names `ficture` and `cells`, which are still
+# accepted on the command line.
+STAGES = ("ingest", "ficture-hex", "ficture-cells", "cartload", "images", "anno", "upload")
+STAGE_KEYS = {"ficture-hex": "ficture", "ficture-cells": "cells"}   # stage name -> internal key
+
+
+def parse_stages(value, flag):
+    """Internal stage keys named by an --only / --skip value (None when the flag is unset)."""
+    if not value:
+        return None
+    names = [x.strip() for x in value.split(",") if x.strip()]
+    known = set(STAGES) | set(STAGE_KEYS.values())
+    bad = [x for x in names if x not in known]
+    if bad:
+        sys.exit(f"ERROR: {flag}: unknown stage(s) {', '.join(bad)}. Stages: {', '.join(STAGES)}.")
+    return {STAGE_KEYS.get(x, x) for x in names}
+
+
 def stage_selected(args, stage):
-    """True when `stage` runs under the --only / --skip selection."""
-    stages = set(args.only.split(",")) if args.only else None
-    skip = set(args.skip.split(",")) if args.skip else set()
+    """True when `stage` (an internal key) runs under the --only / --skip selection."""
+    stages = parse_stages(args.only, "--only")
+    skip = parse_stages(args.skip, "--skip") or set()
     return stage not in skip and (stages is None or stage in stages)
 
 
@@ -2024,6 +2044,8 @@ def cmd_anno(cart_dir, args, multi=False, tissue=None, tissue_sheet=None):
            + (f"--tissue {shlex.quote(tissue)} " if tissue else "")
            + f"--organism {shlex.quote(args.organism)} "
            f"--api-type {api_type} --model {model} --threads {args.anno_threads} --profile {args.aws_profile}")
+    if args.redo_anno:
+        cmd += " --overwrite"
     if deep:
         cmd += f" --deep --effort {args.anno_effort}"
         if tissue_sheet:
@@ -2043,9 +2065,23 @@ def cmd_upload(cart_dir, args, batch):
     dest_id = os.path.basename(os.path.normpath(cart_dir))
     dest = f"{args.s3_prefix.rstrip('/')}/batch={batch}/{args.collection}/{dest_id}"
     catalog = os.path.join(cart_dir, "catalog.yaml")
-    return ("(grep -E \"\\.\" " + catalog + " | perl -lane 'print $F[$#F]' | sort | uniq; "
-            "echo catalog.yaml;) | xargs -I {} -P " + str(args.s3_jobs) + " " + args.aws + " s3 cp " + cart_dir + "/{} "
-            + dest + "/{} --profile " + args.aws_profile)
+    listing = ("(grep -E \"\\.\" " + catalog + " | perl -lane 'print $F[$#F]' | sort | uniq; "
+               "echo catalog.yaml;)")
+    return _cmd_s3_sync(listing, cart_dir, dest, args)
+
+
+def _cmd_s3_sync(listing, src_dir, dest, args):
+    """`aws s3 sync` of the files named by `listing` (a shell command printing one path per
+    line, relative to `src_dir`) to `dest`. sync uploads a file only when it is missing on
+    S3, differs in size, or is newer locally than the S3 copy, so repeating an upload
+    (e.g. after --redo-anno) sends just the files that changed. Every other file under
+    `src_dir` is excluded; a later --include overrides the leading --exclude."""
+    # sync ignores an --include that matches nothing, so check first that every listed
+    # file exists: an incomplete directory must fail rather than be marked as uploaded.
+    check = (listing + " | while read f; do [ -e " + src_dir + "/\"$f\" ] || "
+             "{ echo \"ERROR: " + src_dir + "/$f is listed in the catalog but missing; not uploading\" >&2; exit 1; }; done")
+    return (check + " && " + args.aws + " s3 sync " + src_dir + " " + dest + " --exclude '*' "
+            "$( " + listing + " | sed 's/^/--include /') --profile " + args.aws_profile)
 
 
 def cmd_upload_multi_catalog(cart_root, args, batch):
@@ -2056,9 +2092,9 @@ def cmd_upload_multi_catalog(cart_root, args, batch):
     dest = f"{args.s3_prefix.rstrip('/')}/batch={batch}/{args.collection}"
     # Shared files are the flat (no-slash) basenames in multi-catalog.yaml; the
     # per-sample 'samples:' entries contain '/' and are already uploaded elsewhere.
-    return ("(grep -E \"\\.\" " + mc + " | perl -lane 'print $F[$#F]' | grep -v / | sort | uniq; "
-            "echo multi-catalog.yaml;) | xargs -I {} -P " + str(args.s3_jobs) + " " + args.aws + " s3 cp " + cart_root + "/{} "
-            + dest + "/{} --profile " + args.aws_profile)
+    listing = ("(grep -E \"\\.\" " + mc + " | perl -lane 'print $F[$#F]' | grep -v / | sort | uniq; "
+               "echo multi-catalog.yaml;)")
+    return _cmd_s3_sync(listing, cart_root, dest, args)
 
 
 # ---------------------------------------------------------------------------
@@ -2315,16 +2351,22 @@ def add_targets(mm, samples, cfg, args):
         # annotates its one directory. `anno_prereq[sid]` is what upload waits on.
         anno_prereq = {}
         if args.anno and on("anno"):
+            # --redo-anno: a prerequisite that is never created, so make always re-runs
+            # the annotation (and, through anno.done, the upload) but nothing upstream.
+            redo = []
+            if args.redo_anno:
+                redo = [os.path.join(mkdir, "anno.redo")]
+                mm.add_target(redo[0], [], [])
             if multi:
                 anno_flag = os.path.join(mkdir, "anno.done")
                 sheet = anno_tissue_sheet(mkdir, grp, args) if args.anno_deep else None
-                mm.add_target(anno_flag, [bp for (_, _, bp) in sample_ctx],
+                mm.add_target(anno_flag, [bp for (_, _, bp) in sample_ctx] + redo,
                               [cmd_anno(cart_root, args, multi=True, tissue_sheet=sheet), f"touch {anno_flag}"])
                 anno_prereq = {s["id"]: anno_flag for (s, _, _) in sample_ctx}
             else:
                 for (s, cart_dir, bp) in sample_ctx:
                     anno_flag = os.path.join(mkdir, f"anno.{s['id']}.done")
-                    mm.add_target(anno_flag, [bp], [cmd_anno(cart_dir, args, tissue=s.get("tissue") if args.anno_deep else None),
+                    mm.add_target(anno_flag, [bp] + redo, [cmd_anno(cart_dir, args, tissue=s.get("tissue") if args.anno_deep else None),
                                                     f"touch {anno_flag}"])
                     anno_prereq[s["id"]] = anno_flag
 
@@ -2617,8 +2659,9 @@ def parse_arguments(_args):
                         "run_cartload2_multi; default: no target). Not a hard limit; with -j N up to N "
                         "such jobs may run at once")
     r.add_argument("--makefn", type=str, default="run_together.mk", help="Master Makefile name")
-    r.add_argument("--only", type=str, help="Comma-separated stages to run exclusively (ingest,ficture,cells,cartload,images,anno,upload)")
-    r.add_argument("--skip", type=str, help="Comma-separated stages to skip")
+    r.add_argument("--only", type=str, help="Comma-separated stages to run exclusively (" + ",".join(STAGES) + "). "
+                   "The earlier names ficture and cells are still accepted for ficture-hex and ficture-cells")
+    r.add_argument("--skip", type=str, help="Comma-separated stages to skip (same names as --only)")
     r.add_argument("--skip-image-errors", action="store_true",
                    help="Tolerate an unreadable/corrupt OME-TIFF in the images stage: the image is "
                         "warned-and-skipped (and omitted from the catalog) instead of failing the run. "
@@ -2863,7 +2906,15 @@ def parse_arguments(_args):
                      help="AI-annotate with annotate_factors_with_llm instead: all factors of a model in one deep-reasoning "
                           "LLM call, with alternative interpretations and an interactive HTML report (implies --anno; "
                           "requires --organism, and --tissue unless every sample has a `tissue` in the sample sheet/config)")
-    pub.add_argument("--s3-upload", action="store_true", help="Upload each sample to S3 (requires --collection)")
+    pub.add_argument("--redo-anno", action="store_true",
+                     help="Re-run the annotation of an existing output even though it is marked done, replacing the "
+                          "AI annotations (alias_ai) made earlier, e.g. to switch between --anno and --anno-deep or "
+                          "to another model. Needs --anno or --anno-deep. Manual `alias` labels are kept. With "
+                          "--s3-upload the upload re-runs after it and sends only the files that changed (pass the "
+                          "original --batch if the first upload was in an earlier month). Add --only anno,upload "
+                          "to leave every earlier stage untouched")
+    pub.add_argument("--s3-upload", action="store_true", help="Upload each sample to S3 (requires --collection). Files "
+                     "already on S3 with the same size and not older than the local copy are skipped (aws s3 sync)")
     # annotation (tissue/organism required; the rest default)
     pub.add_argument("--tissue", type=str, default=None, help="Tissue for --anno (required for --anno; for --anno-deep, "
                                                                "the fallback for samples without a `tissue` column/key)")
@@ -2883,7 +2934,9 @@ def parse_arguments(_args):
     pub.add_argument("--s3-prefix", type=str, default=DEFAULT_S3_PREFIX, help=f"S3 destination prefix (default: {DEFAULT_S3_PREFIX})")
     pub.add_argument("--aws-profile", type=str, default=DEFAULT_S3_PROFILE, help=f"AWS CLI profile (default: {DEFAULT_S3_PROFILE})")
     pub.add_argument("--aws", type=str, default="aws", help="Path to the aws CLI binary (default: aws)")
-    pub.add_argument("--s3-jobs", type=int, default=4, help="Parallel S3 copies (xargs -P) per upload (default: 4)")
+    pub.add_argument("--s3-jobs", type=int, default=None,
+                     help="Deprecated and ignored: uploads now use `aws s3 sync`, which parallelizes on its own "
+                          "(tune it with the aws CLI setting s3.max_concurrent_requests)")
     return p.parse_args(_args)
 
 
@@ -2904,6 +2957,11 @@ def run_together(_args):
                          "`tissue` (sample sheet column or JSON sample key). Missing for: " + ", ".join(missing))
     elif args.anno and not (args.tissue and args.organism):
         sys.exit("ERROR: --anno requires --tissue and --organism (no defaults).")
+    if args.redo_anno and not (args.anno and stage_selected(args, "anno")):
+        sys.exit("ERROR: --redo-anno re-runs the annotation, so it needs --anno or --anno-deep, and the "
+                 "anno stage must not be excluded by --only/--skip.")
+    if args.s3_jobs is not None:
+        print("WARNING: --s3-jobs is deprecated and ignored (uploads use `aws s3 sync`).", file=sys.stderr)
     # Collection defaults to the run id, matching the <multi_id>-<sample_id>
     # per-sample naming; override with --collection. This only affects the S3
     # destination (<s3_prefix>/batch=/<collection>/<dir>), not the local layout.

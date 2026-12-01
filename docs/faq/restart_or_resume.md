@@ -13,7 +13,7 @@
 cartloader run_together --platform 10x_xenium --in-dir IN --out-dir OUT --id my_sample
 
 # Run or skip particular stages (stages outside the selection are assumed done)
-cartloader run_together ... --only ingest,ficture
+cartloader run_together ... --only ingest,ficture-hex
 cartloader run_together ... --skip images
 
 # Rebuild everything

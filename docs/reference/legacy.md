@@ -19,8 +19,8 @@ Each action is a flag, and each flag calls one of the individual commands.
 |---|---|
 | `--load-xenium-ranger` / `--load-space-ranger` | The platform profile detects inputs under `--in-dir` |
 | `--sge-convert` | `ingest` stage |
-| `--run-ficture2` | `ficture` stage |
-| `--import-cells` | `cells` stage (and per-platform cell import) |
+| `--run-ficture2` | `ficture-hex` stage |
+| `--import-cells` | `ficture-cells` stage (and per-platform cell import) |
 | `--import-squares` (Visium HD) | Square-bin import in the Visium HD profile |
 | `--import-images` | `images` stage ([Image Modalities](./run_together_images.md)) |
 | `--run-cartload2` | `cartload` stage |
