@@ -243,6 +243,7 @@ See [Specifying Inputs → FICTURE mode](./run_together_inputs.md#ficture-mode-d
 |-----------|---------|-------------|
 | `--exclude-feature-regex` | <code>^(Gm[0-9]&#124;MT-&#124;mt-&#124;Rps&#124;Rpl)</code> | Features kept out of the factor models (data and packaging keep them). `''` disables. |
 | `--include-feature-list` / `--exclude-feature-list` | none | File of feature names (one per line) to restrict the factor models to / exclude from them. |
+| `--min-ct-per-feature-prepare` | `1` | Minimum count a gene must have in **every** sample to enter the joint model of a multi-sample run, and hence pixel decoding and the cell analyses that project it. With `1`, a gene missing from any sample is left out; `0` keeps every gene seen in any sample. Data, per-sample hexagon files, and packaging keep every gene. Run-wide (config: top-level `min_ct_per_feature_prepare`); changing it on an existing output rebuilds the hexagons and everything after them. Not applied to `--project-models`. |
 | `--min-ct-per-feature-hexagon` | `20` | Minimum total count (over all samples) for a gene to be used by a model trained on the hexagons, and hence by pixel decoding and the cell analyses that project that model. Data, hexagon files, and packaging keep every gene. Not applied to `--project-models`. |
 | `--min-ct-per-unit-hexagon` | `50` | Minimum count per hexagon (all genes). |
 | `--min-ct-per-unit-train` | punkst's own | Minimum count per hexagon during training, over the features the model uses. |

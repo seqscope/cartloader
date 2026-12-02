@@ -94,6 +94,9 @@ KNOWN_CONFIG_KEYS = frozenset({
     "segment_10x",
     # FICTURE tiling knobs (run-wide; forwarded to run_ficture2_multi only when set)
     "tile_size", "tile_buffer",
+    # per-sample minimum count for a feature to enter the joint model (run-wide; forwarded
+    # to run_ficture2_multi only when set)
+    "min_ct_per_feature_prepare",
 })
 # Recognized keys inside a `samples[]` entry. Anything else is a typo that would be
 # silently dropped (a misspelled role looks provided but is never read), so build_config
@@ -456,7 +459,8 @@ def build_config(args):
               "ingest_include_feature_list", "ingest_exclude_feature_list",
               "ingest", "roles", "cartload", "ficture_defaults", "cell_defaults",
               "squares", "cell_import", "hne", "image_transform", "image_defaults",
-              "publish", "resources", "segment_10x", "tile_size", "tile_buffer"):
+              "publish", "resources", "segment_10x", "tile_size", "tile_buffer",
+              "min_ct_per_feature_prepare"):
         if k in cfg:
             if k == "cartload" and isinstance(cfg[k], dict):
                 # resolve the legacy use_pmpoint within each layer, so a config's
@@ -699,6 +703,15 @@ def build_config(args):
             sys.exit("ERROR: --segment-width-10x requires --segment-10x (or 'segment_10x' in the config).")
         s10["widths"] = args.segment_width_10x
     prof["_segment_10x"] = s10
+
+    # --min-ct-per-feature-prepare (else the config's min_ct_per_feature_prepare, else
+    # run_ficture2_multi's default of 1). Run-wide: every analysis shares the hexagon files
+    # it shapes, so a per-analysis value would rebuild them between analyses.
+    if args.min_ct_per_feature_prepare is not None:
+        prof["min_ct_per_feature_prepare"] = args.min_ct_per_feature_prepare
+    mcp = prof.get("min_ct_per_feature_prepare")
+    if mcp is not None and (isinstance(mcp, bool) or not isinstance(mcp, int) or mcp < 0):
+        sys.exit(f"ERROR: min_ct_per_feature_prepare must be a non-negative integer (got {mcp!r}).")
 
     # FICTURE tiling: --tile-size / --tile-buffer (else the config's tile_size / tile_buffer,
     # else run_ficture2_multi's tile_buffer default of 1000 lines; an unset tile_size is
@@ -1623,6 +1636,8 @@ def cmd_ficture_analysis(a, in_list, fic_dir, cfg):
         parts.append(f"--tile-size {cfg['tile_size']}")
     if cfg.get("tile_buffer") is not None:
         parts.append(f"--tile-buffer {cfg['tile_buffer']}")
+    if cfg.get("min_ct_per_feature_prepare") is not None:
+        parts.append(f"--min-ct-per-feature-prepare {cfg['min_ct_per_feature_prepare']}")
     parts.extend(feature_filter_flags(cfg))
     return " ".join(parts)
 
@@ -2852,6 +2867,14 @@ def parse_arguments(_args):
                         "analysis uses (default: FICTURE2's own). Worth lowering when a feature list "
                         "restricts the analysis to a small panel, since --min-ct-per-unit-hexagon is "
                         "applied earlier, over all genes.")
+    d.add_argument("--min-ct-per-feature-prepare", type=int, default=None,
+                   help="Minimum count a feature must have in EVERY sample to enter the joint model of a "
+                        "multi-sample run, and hence pixel decoding and the cell analyses that project it "
+                        "(default: run_ficture2_multi's own, 1, so a feature missing from any sample is "
+                        "left out; 0 keeps every feature seen in any sample). The tiled transcripts and "
+                        "packaged feature lists keep every feature. Run-wide; changing it on an existing "
+                        "output rebuilds the hexagons and everything after them. Not applied to "
+                        "--project-models. Config equivalent: top-level \"min_ct_per_feature_prepare\".")
     d.add_argument("--min-ct-per-feature-hexagon", type=int, default=None,
                    help="Minimum total count (over all samples) for a feature to be used when training "
                         "a model on the hexagons, and hence in pixel decoding and the cell analyses "
