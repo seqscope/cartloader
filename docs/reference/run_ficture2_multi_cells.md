@@ -22,7 +22,7 @@
 ## Actions
 
 !!! warning "Action Specifications"
-    No action runs by default. `--all` enables `--sptsv`, `--lda`, `--leiden`, `--umap`, `--pseudobulk`, `--heatmap`, and `--decode`; `--tsne` must be added explicitly.
+    No action runs by default. `--all` enables `--sptsv`, `--lda`, `--leiden`, `--umap`, `--pseudobulk`, `--heatmap`, and `--decode`; `--tsne` and `--cell-fit` must be added explicitly.
 
 - **`--sptsv`**: Builds each sample's cell-by-feature matrix (SPTSV) from its cell-count source, applying the [feature filters](#feature-filters), `--min-ct-per-feature-cell-sample` and (for transcript sources) `--min-ct-per-unit-cell`; then merges the samples into `<out-prefix>.sptsv` and randomizes the order.
 - **`--lda`**: Trains an LDA model with `--n-factor` factors on the merged matrix, or projects `--pretrained-model` (plain or `.gz`) onto it; then projects the model onto each sample.
@@ -31,11 +31,12 @@
 - **`--pseudobulk`**: Cluster-by-feature pseudobulk matrices (`spatula sptsv2model`), shared and per sample, with a cluster color map.
 - **`--heatmap`**: Differential expression of the LDA model and of the cluster pseudobulk, a cluster factor report, and a factor-by-cluster heatmap, shared and per sample. The cluster DE and factor-info files recorded in the manifests are written by this step.
 - **`--decode`**: Pixel-level decoding of each sample's tiled transcripts using the shared cluster pseudobulk as the model, with a PNG image.
+- **`--cell-fit`** (opt-in, not part of `--all`): Fits the cells of the cell matrix against the shared cluster pseudobulk and writes each cell's fitted cluster next to its assigned one, with an agreement table, and the per-sample tables from which packaging adds the fitted cluster and the per-cluster weights to the cell layers (see [Cell fit](#cell-fit)).
 
-Step dependencies: `--leiden` needs the LDA; `--umap`/`--tsne` need the LDA and clusters; `--pseudobulk` needs the SPTSV and clusters; `--heatmap` needs the LDA, clusters and pseudobulk; `--decode` needs the pseudobulk. Steps completed in an earlier invocation are recognized by their `.done` files. A run without `--sptsv` must pass `--sptsv-prefix`. With `--drop-unclustered-cells`, the clusters step also depends on the `--list-cluster` file and the cluster files it names, and with `--umap-tsv` the UMAP steps depend on that file, so a newer input reruns those steps and everything built on them.
+Step dependencies: `--leiden` needs the LDA; `--umap`/`--tsne` need the LDA and clusters; `--pseudobulk` needs the SPTSV and clusters; `--heatmap` needs the LDA, clusters and pseudobulk; `--decode` needs the pseudobulk; `--cell-fit` needs the SPTSV and the pseudobulk. Steps completed in an earlier invocation are recognized by their `.done` files. A run without `--sptsv` must pass `--sptsv-prefix`. With `--drop-unclustered-cells`, the clusters step also depends on the `--list-cluster` file and the cluster files it names, and with `--umap-tsv` the UMAP steps depend on that file, so a newer input reruns those steps and everything built on them.
 
 !!! warning "Run the steps together"
-    The manifests are rewritten on every invocation and list only the outputs of the steps enabled in that invocation. Use `--all` (plus `--tsne` if wanted), or repeat the earlier step flags when adding a step; completed steps are skipped.
+    The manifests are rewritten on every invocation and list only the outputs of the steps enabled in that invocation. Use `--all` (plus `--tsne` if wanted), or repeat the earlier step flags when adding a step; completed steps are skipped. The one exception is `--cell-fit` given as the only action, which adds its keys to the existing manifests and leaves the rest of them as they are.
 
 ---
 ## Example Usage
@@ -103,6 +104,51 @@ cartloader run_ficture2_multi_cells \
 ```
 
 ---
+## Cell fit
+
+The LDA step places cells on the LDA factors, and the clusters are assigned by Leiden or supplied with `--list-cluster`; neither says how well a cell's own counts match the expression profile of its cluster. `--cell-fit` projects every cell onto the shared cluster pseudobulk (`punkst lda4hex --projection-only`, with `<p>.leiden.pseudobulk.tsv` as the model), which gives each cell a mixture over the clusters. The fitted cluster `topK` is the one with the largest weight `topP`; it is written beside the assigned cluster, so the two can be compared without pixel-level data.
+
+- The fit reads the cell matrix, so it also covers cells **without a cluster**, such as the cells that `--drop-unclustered-cells` leaves out of the other cell layers. Their `cluster` is `NA`, and they still get a fitted `topK`.
+- **A sample without any label is not covered in practice.** The fit itself would give its cells `cluster` `NA`, but the steps before it do not get that far: with `--drop-unclustered-cells` (which `run_together` uses for `metadata` labels) every sample must have a `--list-cluster` entry and at least one labelled cell, or the clusters step stops; without it, the sample gets a placeholder cluster `NA`, and the clusters step fails when the cell ids are numeric. Where such a run does complete, the placeholder `NA` column of the pseudobulk is left out of the model of the fit (`<p>.cellfit.model.tsv`), so `NA` always means "no cluster".
+- Two kinds of cells are not in the tables, and the step's log reports how many: cells of the cluster table that are not in the cell matrix (for example below `--min-ct-per-unit-cell`), and cells of the matrix with no count on any gene of the pseudobulk, which `lda4hex` leaves out.
+- `cluster`, `topK` and `top2K` use the same ids: those of `<p>.leiden.tsv.gz` and of the pseudobulk header (for `--list-cluster` files these are 0-based: 1-based ids are shifted down by one unless `--zero-based-clust-id` is set).
+- Every sample is fitted against the shared pseudobulk; a sample's file is its rows of the joint table.
+- The step adds files, and keys to the manifests; no other output of this command changes and no other step of it depends on the fit. Its targets come last, so a failure in it leaves the other steps built. Packaging reads the manifest keys only when asked to (`run_cartload2 --cell-fit`, see [In the packaged cell layers](#in-the-packaged-cell-layers)), so a fit that failed or was only planned does not affect packaging without that option; run the fit before packaging with it.
+- With one or two clusters the fit still runs (`top2K` is `NA` with one), but it says little.
+
+To add the fit to an analysis that is already built, repeat the command that built it with `--cell-fit` added (for example `--all --cell-fit` with the same options): the finished steps are skipped and only the fit is built. `--cell-fit` alone, with `--sptsv-prefix <out-dir>/<p>.sptsv`, `--out-dir` and `--out-prefix`, does the same when the original options are not at hand. Then run the packaging command again with `--cell-fit` (`run_cartload2 --cell-fit`, or `run_cartload2_multi --cell-fit-only` to leave `multi-catalog.yaml` untouched): it rebuilds the cell-point and cell-boundary PMTiles of the analysis and nothing else (`run_together --cell-fit` does both).
+
+!!! warning "Reading `topP`"
+    `topP` is the share of the cell's counts attributed to its best cluster **among the clusters offered**, not a probability that the label is right: labels unrelated to expression, or a cell type missing from the labels, can still give `topP` near 1, so read it together with `residual` relative to `total_count` (higher means a worse fit) and with the agreement table. It is unreliable for cells with few counts (with a few tens of counts, `topP` is often 1 for a wrong cluster), and a `topP` well below 1 means either a real mixture (segmentation spill-over, doublets) or two similar clusters that the cell cannot tell apart.
+
+Further points when reading the agreement table (`<p>.cellfit.agreement.tsv`):
+
+- Disagreement mostly reflects cluster similarity: over-split or closely related clusters trade cells with each other, so look at *which* cluster the cells move to (`top_other_topK`, or the full `<p>.cellfit.confusion.tsv`) before reading it as label error.
+- Each labelled cell contributes to its own cluster's pseudobulk, so agreement in clusters of fewer than about 50 cells is optimistic.
+- The projection is not exactly reproducible, even with the same `--seed` and one thread: a rerun changes `topK` for about 1% of the cells in our tests, the ambiguous ones (`topP` mostly between 0.5 and 0.85), so the counts in the agreement table move by a few cells.
+- The values depend on the `lda4hex` settings, so do not compare `topP` thresholds across versions.
+
+### In the packaged cell layers
+
+With the fit in the manifest, `run_cartload2 --cell-fit` adds it to the two cell layers of the analysis (without the option the layers are built as if there were no fit). Nothing existing changes meaning, and the cells in each layer are the same as without the fit.
+
+| Property | Layer | Meaning |
+|---|---|---|
+| `topK` | cell points, cell boundaries | The **assigned** cluster (Leiden or `--list-cluster`), exactly as without `--cell-fit`. |
+| `maxK` | cell points, cell boundaries | The **fitted** cluster: the cluster with the largest weight for this cell, in the id space of `topK`. Equal to `topK` of the cellfit table. |
+| `maxP` | cell points, cell boundaries | The weight of `maxK` (`topP` of the cellfit table), a number with the 5 significant digits of the fit table (a 32-bit float in boundaries built with `--pmtiles-ficture2`; in boundaries built with tippecanoe a weight of exactly 1 is the integer 1, as tippecanoe stores whole numbers). |
+| `<cluster id>` (`0`, `1`, ...) | cell points only | The cell's weight on that cluster, one property per cluster, stored as in the hexagon layers: named by the cluster id, and left out of the feature when below `run_cartload2 --hex-thres-prob` (default `0.0001`) instead of being written as 0. |
+
+- A cell that is in a layer but was not fitted (not in the cell matrix, or no count on a gene of the pseudobulk) has no `maxK`, no `maxP` and no weights. The properties are absent from the feature, not empty strings.
+- `maxP` and the per-cluster weights are **mixture shares**, not confidences: see the warning above. `topK` and `maxK` differing is a prompt to look at the cell, not a verdict on the label.
+- The weights have the 5 significant digits of `lda4hex` (`9.9997e-01`) and are stored unrounded.
+- The tile metadata (`vector_layers` fields) lists only the weight properties that occur in that sample's tiles, so a cluster on which no cell has a weight above the threshold is missing there. Take the cluster list from the catalog's factor files (`-rgb.tsv`, `-info.tsv`); the catalog itself does not announce the fit, and `maxK` among the fields is what marks a layer as carrying one.
+- The weights of a cell sum to 1 over all clusters; the stored ones sum to slightly less because of the threshold.
+- A cluster id that is also a column name of the cell-point table (`cell_id`, `X`, `Y`, `lon`, `lat`, `genes`, `counts`, `topK`, `maxK`, `maxP`) could not be stored as a weight property; the step stops with an error naming it. Leiden and `--list-cluster` ids are integers, so this does not arise with them.
+- The fit is not exactly reproducible (see above), so fitting again changes `maxK` for about 1% of the cells and the weights of the ambiguous ones. All layers and tables of one fit agree with each other.
+- Sizes: `<p>.cellfit.results.tsv` holds one weight per cell and cluster, uncompressed, about 11 bytes each (about 2.2 GB for a million cells and 200 clusters); the per-sample `.cellfit.xy.tsv.gz` together are roughly a third of that. The cell-point PMTiles grow only by the weights above the threshold, typically a few per cell.
+
+---
 ## Feature filters
 
 `--include-feature-list`, `--exclude-feature-list`, `--include-feature-regex`, and `--exclude-feature-regex` are applied when the per-cell matrices are built (`--sptsv`), so a dropped feature is absent from the whole cell analysis — LDA, clusters, pseudobulk, DE, and decode. The tiled transcripts are not changed.
@@ -117,7 +163,7 @@ cartloader run_ficture2_multi_cells \
 ## Parameters
 
 ### Action Flags
-- `--all`, `--sptsv`, `--lda`, `--leiden`, `--umap`, `--tsne`, `--pseudobulk`, `--heatmap`, `--decode`: See [Actions](#actions).
+- `--all`, `--sptsv`, `--lda`, `--leiden`, `--umap`, `--tsne`, `--pseudobulk`, `--heatmap`, `--decode`, `--cell-fit`: See [Actions](#actions).
 
 ### Input/Output
 - `--out-dir` (str, required): Output directory.
@@ -197,7 +243,12 @@ With `<p>` = `--out-prefix`. Shared outputs under `--out-dir`:
 - `<p>.umap.tsv.gz`, `<p>.umap.png`, `<p>.umap.leiden.tsv.gz` (and `<p>.tsne.*` with `--tsne`): Shared manifolds (no `<p>.umap.tsv.gz` with `--umap-tsv`).
 - `<p>.leiden.pseudobulk.tsv`, `.cmap.tsv`, `.de.tsv`, `.factor.info.tsv`, `.factor.info.html`: Cluster pseudobulk, colors, DE and report.
 - `<p>.lda.model.de.tsv`, `<p>.heatmap.pdf`, `<p>.heatmap.normfrac.tsv`: Model DE and the factor-by-cluster heatmap.
-- `ficture.multi.<p>.params.json`: Shared manifest — the per-sample manifests (relative paths) and the shared model, cluster pseudobulk/DE/info, heatmap and manifolds of the steps that ran.
+- `<p>.cellfit.tsv.gz` (`--cell-fit`): One row per fitted cell (every cell of the merged cell matrix with a count on a gene of the pseudobulk): `sample_id`, `cell_id`, `cluster` (the assigned cluster of `<p>.leiden.tsv.gz`, `NA` for a cell without one), `topK` and `topP` (the fitted cluster and its weight), `top2K` and `top2P` (the runner-up), `total_count` (the cell's counts over the features of the pseudobulk) and `residual` (the fit residual from `lda4hex`). See [Cell fit](#cell-fit).
+- `<p>.cellfit.agreement.tsv`: One row per assigned cluster, in pseudobulk order, then `NA`: `cluster`, `n_cells`, `n_agree` and `frac_agree` (cells whose `topK` equals the assigned cluster; `frac_agree` is `NA` on the `NA` row), `median_topP`, and `top_other_topK` with `n_top_other` (the most common fitted cluster other than the assigned one, and its cell count).
+- `<p>.cellfit.confusion.tsv`: Cell counts, assigned cluster (rows, `NA` last) by fitted cluster (columns).
+- `<p>.cellfit.model.tsv`: The model of the fit: `<p>.leiden.pseudobulk.tsv` without a column named `NA`, if it has one.
+- `<p>.cellfit.results.tsv`, `.unit_stats.tsv`, `.pseudobulk.tsv`, `.feature_residuals.tsv`: The raw `lda4hex` output behind the table above. `.results.tsv` has one weight column per cluster, named by the 0-based column position in the model, not by the cluster id; it is uncompressed and the largest file of the step (see [In the packaged cell layers](#in-the-packaged-cell-layers)).
+- `ficture.multi.<p>.params.json`: Shared manifest — the per-sample manifests (relative paths) and the shared model, cluster pseudobulk/DE/info, heatmap and manifolds of the steps that ran, and with `--cell-fit` the cell fit (`shared_cell_fit_path`, `cell_fit_agreement_path`).
 - `.done` flags for each step.
 
 Per sample, in `samples/<sample>/` with prefix `<sample>.<p>`:
@@ -209,9 +260,11 @@ Per sample, in `samples/<sample>/` with prefix `<sample>.<p>`:
 - `.leiden.pseudobulk.tsv`, `.cmap.tsv`, `.de.tsv`, `.factor.info.tsv`: Per-sample cluster pseudobulk, colors, DE and report (with `--drop-unclustered-cells`, also `.factor.cmap.tsv`, the colors of the sample's own clusters used by the report).
 - `.heatmap.pdf`, `.heatmap.normfrac.tsv`: Per-sample heatmap.
 - `.pixel.bin` (with its index) and `.pixel.png`: Pixel-level decode.
-- `ficture.<p>.params.json`: Per-sample manifest, a `cell_params` object passed to `run_cartload2 --in-cell-params` (auto-detected by `run_cartload2_multi`). Its keys follow the steps that ran: `model_path`/`fit_path` (`--lda`), `sptsv_prefix` (`--sptsv`), `cluster_path` and `cell_xy_path` (`--leiden`), `cmap`/`cluster_pseudobulk`/`cluster_de`/`cluster_info` and their `shared_*` versions (`--pseudobulk`), `cluster_model_heatmap_*` (`--heatmap`), `pixel_bin_prefix`/`pixel_png_path`/`pixel_res`/`decode_scale` (`--decode`), `manifolds`, `analysis_type` (multi-sample runs), `cell_boundaries_path` (pass-through boundaries), and `drop_unclustered_cells` (`--leiden` with `--drop-unclustered-cells`; `run_cartload2` then leaves cells without a cluster out of the boundary layer).
+- `.cellfit.tsv.gz` (`--cell-fit`): The sample's rows of `<p>.cellfit.tsv.gz`, without `sample_id`. Packaging takes `maxK`/`maxP` of the cell-boundary layer from its `topK`/`topP`.
+- `.cellfit.xy.tsv.gz` (`--cell-fit`, for samples that have `.leiden.xy.tsv.gz`): The cell-point table with the fit attached: the rows and columns of `.leiden.xy.tsv.gz` (`topK` is the assigned cluster), then `maxK`, `maxP` and one weight column per cluster, named by cluster id, unthresholded. Empty for a cell without a fit. Packaging builds the cell-point PMTiles from it.
+- `ficture.<p>.params.json`: Per-sample manifest, a `cell_params` object passed to `run_cartload2 --in-cell-params` (auto-detected by `run_cartload2_multi`). Its keys follow the steps that ran: `model_path`/`fit_path` (`--lda`), `sptsv_prefix` (`--sptsv`), `cluster_path` and `cell_xy_path` (`--leiden`), `cmap`/`cluster_pseudobulk`/`cluster_de`/`cluster_info` and their `shared_*` versions (`--pseudobulk`), `cluster_model_heatmap_*` (`--heatmap`), `pixel_bin_prefix`/`pixel_png_path`/`pixel_res`/`decode_scale` (`--decode`), `cell_fit_path`/`cell_fit_xy_path`/`shared_cell_fit_path`/`cell_fit_agreement_path` (`--cell-fit`; `run_cartload2 --cell-fit` reads the first two, see [In the packaged cell layers](#in-the-packaged-cell-layers)), `manifolds`, `analysis_type` (multi-sample runs), `cell_boundaries_path` (pass-through boundaries), and `drop_unclustered_cells` (`--leiden` with `--drop-unclustered-cells`; `run_cartload2` then leaves cells without a cluster out of the boundary layer).
 
 Both manifests are written when the Makefile is generated.
 
 ??? note "Temporary files"
-    `lda4hex` uses `<out-dir>/<p>.lda_lda4hex` and `samples/<sample>/<sample>.<p>.lda_lda4hex`; `pixel-decode` uses `<tmp-dir>/<sample>.<p>.pixel` (`<tmp-dir>` is `--tmp-dir`, default `<out-dir>/tmp`). The R scripts use the system temporary directory.
+    `lda4hex` uses `<out-dir>/<p>.lda_lda4hex`, `<out-dir>/<p>.cellfit_lda4hex` and `samples/<sample>/<sample>.<p>.lda_lda4hex`; `pixel-decode` uses `<tmp-dir>/<sample>.<p>.pixel` (`<tmp-dir>` is `--tmp-dir`, default `<out-dir>/tmp`). The R scripts use the system temporary directory.

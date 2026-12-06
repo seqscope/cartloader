@@ -43,7 +43,7 @@ def update_bin_counts_json(in_bin_json, in_features, out_bin_json, strip_comment
     with open(out_bin_json, "w") as f:
         json.dump(records, f)
 
-def prepare_punkst_boundaries(in_csv, in_clust, out_geom, out_props, drop_missing=False):
+def prepare_punkst_boundaries(in_csv, in_clust, out_geom, out_props, drop_missing=False, in_fit=None):
     """Prepare the two inputs `punkst poly2pmtiles-generic` needs for cell boundaries.
 
     ``in_csv`` is the boundary vertex table (header cell_id,vertex_x,vertex_y in the first
@@ -54,6 +54,11 @@ def prepare_punkst_boundaries(in_csv, in_clust, out_geom, out_props, drop_missin
     ``out_props`` (TSV: cell_id, topK), one row per boundary cell. A cell without a
     cluster gets an empty topK, which punkst stores as a missing value; with
     ``drop_missing`` such a cell is left out of both files instead.
+
+    With ``in_fit`` (a sample's cellfit table, the manifest's cell_fit_path) the props
+    get two more columns, maxK and maxP: the cluster the cell's counts fit best and its
+    weight. topK stays the assigned cluster. A cell without a fit has both empty (missing
+    in the tiles); which cells are written does not depend on the fit.
     """
     import csv
     from cartloader.utils.utils import flexopen, unquote_str
@@ -76,6 +81,11 @@ def prepare_punkst_boundaries(in_csv, in_clust, out_geom, out_props, drop_missin
                 raise ValueError("Input cluster file must have at least two columns: bcd and cluster")
             bcd2clust[unquote_str(toks[0])] = unquote_str(toks[1])
 
+    bcd2fit = None
+    if in_fit is not None:
+        from cartloader.utils.ficture2_helper import read_cell_fit_max
+        bcd2fit = read_cell_fit_max(in_fit)
+
     seen = set()
     with flexopen(in_csv, "rt") as f, open(out_geom, "w") as wg, open(out_props, "w") as wp:
         reader = csv.reader(f)
@@ -83,7 +93,7 @@ def prepare_punkst_boundaries(in_csv, in_clust, out_geom, out_props, drop_missin
         if len(hdrs) < 3:
             raise ValueError(f"Cell boundary file {in_csv} must have at least three columns (cell id, x, y)")
         wg.write("cell_id,vertex_x,vertex_y\n")
-        wp.write("cell_id\ttopK\n")
+        wp.write("cell_id\ttopK\n" if bcd2fit is None else "cell_id\ttopK\tmaxK\tmaxP\n")
         current = None
         for row in reader:
             if len(row) < 3:
@@ -99,7 +109,11 @@ def prepare_punkst_boundaries(in_csv, in_clust, out_geom, out_props, drop_missin
                 current = cell_id
                 if cell_id not in seen:
                     seen.add(cell_id)
-                    wp.write(f"{cell_id}\t{clust}\n")
+                    if bcd2fit is None:
+                        wp.write(f"{cell_id}\t{clust}\n")
+                    else:
+                        max_k, max_p = bcd2fit.get(cell_id, ("", ""))
+                        wp.write(f"{cell_id}\t{clust}\t{max_k}\t{max_p}\n")
 
 
 def copy_rgb_tsv(in_rgb, out_rgb, restart=False):

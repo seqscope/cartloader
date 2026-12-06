@@ -88,7 +88,8 @@ def parse_arguments(_args):
     aux_params.add_argument('--transparent-below', type=int, help='Set pixels below this value to transparent for dark background (range: 0~255)')
     aux_params.add_argument('--transparent-above', type=int, help='Set pixels above this value to transparent for light background (range: 0~255)')
     aux_params.add_argument('--sge-scale', type=int, default=1, help='scales input coordinates to pixels in the output image (default: 1)')
-    aux_params.add_argument('--hex-thres-prob', type=float, default=0.0001, help='Minimum probability threshold for storing per-factor probability in hex PMTiles')
+    aux_params.add_argument('--hex-thres-prob', type=float, default=0.0001, help='Minimum probability threshold for storing per-factor probability in hex PMTiles. With --cell-fit also applied to the per-cluster weights of the cell-point PMTiles')
+    aux_params.add_argument('--cell-fit', action='store_true', default=False, help='Package the cell fit of the cell analyses that have one (run_ficture2_multi_cells --cell-fit; manifest keys cell_fit_xy_path and cell_fit_path): the cell-point PMTiles also store the fitted cluster (maxK), its weight (maxP) and one weight per cluster (see --hex-thres-prob), the cell-boundary PMTiles maxK and maxP. topK stays the assigned cluster. Without this option those manifest keys are ignored')
     aux_params.add_argument('--pmtiles-pmpoint', action='store_true', default=False, help='Use pmpoint/MLT instead of tippecanoe for point PMTiles generation (requires --pmpoint)')
     aux_params.add_argument('--pmtiles-tippecanoe', action='store_true', default=False, help='Use tippecanoe for point PMTiles generation (the default when neither --pmtiles-pmpoint nor --pmtiles-ficture2 is given)')
     aux_params.add_argument('--tile-format', choices=['MVT', 'MLT'], default=None, help='Tile format of the molecule (point) PMTiles built with --pmtiles-pmpoint or --pmtiles-ficture2 (default: MVT). tippecanoe writes MVT only')
@@ -332,6 +333,21 @@ def run_cartload2(_args):
             cell_clust_f = cell_param.get("cluster_path", None)
             # set by run_ficture2_multi_cells --drop-unclustered-cells
             cell_drop_unclustered = bool(cell_param.get("drop_unclustered_cells", False))
+            # --cell-fit: the manifest of an analysis run with run_ficture2_multi_cells
+            # --cell-fit names the cell-point table with the fitted cluster and the
+            # per-cluster weights attached, and the sample's cell fit table (fitted cluster
+            # and weight per cell). The cell-point layer is then built from the former and
+            # the boundaries get maxK/maxP from the latter; topK stays the assigned cluster
+            # in both. The keys are read only on request: a manifest may carry them from a
+            # fit that was planned but never built.
+            cell_fit_xy_f = cell_fit_f = None
+            if args.cell_fit:
+                cell_fit_xy_f = cell_param.get("cell_fit_xy_path", None) if cell_xy_f is not None else None
+                cell_fit_f = cell_param.get("cell_fit_path", None) if cell_boundaries_f is not None else None
+                if (cell_xy_f is not None and cell_fit_xy_f is None) or (cell_boundaries_f is not None and cell_fit_f is None):
+                    logger.warning(f"--cell-fit: the manifest of cell analysis {model_id} names no cell fit for "
+                                   f"{' and '.join(n for n, m in (('the cell points', cell_xy_f is not None and cell_fit_xy_f is None), ('the cell boundaries', cell_boundaries_f is not None and cell_fit_f is None)) if m)} "
+                                   f"(run run_ficture2_multi_cells --cell-fit on it first); packaged without maxK/maxP there")
             model_manifolds = cell_param.get("manifolds", {})
             out_id = model_id.replace("_", "-")
             out_prefix = f"{args.out_dir}/{out_id}"
@@ -454,9 +470,12 @@ def run_cartload2(_args):
                 outfiles=[]
                 if not os.path.exists(cell_xy_f):
                     raise FileNotFoundError(f"Cell XY file not found: {cell_xy_f} for model {model_id} in cell parameters (provided by --in-cell-params)")
+                if cell_fit_xy_f is not None:
+                    if not os.path.exists(cell_fit_xy_f):
+                        raise FileNotFoundError(f"Cell fit XY file not found: {cell_fit_xy_f} for model {model_id} in cell parameters (provided by --in-cell-params). It is written by run_ficture2_multi_cells --cell-fit, which has to be run before packaging")
                 cmd = " ".join([
                     "cartloader", "run_cells2pmtiles",
-                    "--in-tsv", cell_xy_f,
+                    "--in-tsv", cell_xy_f if cell_fit_xy_f is None else f"{cell_fit_xy_f} --weight-cols-after maxP --thres-prob {args.hex_thres_prob}",
                     "--out-prefix", f"{out_prefix}-cells",
                     "--threads", str(args.threads),
                     "--max-tile-bytes", str(args.max_polygon_tile_bytes),
@@ -468,7 +487,7 @@ def run_cartload2(_args):
                     "--keep-intermediate-files" if args.keep_intermediate_files else ""
                 ])
                 cmds.append(cmd)
-                prerequisites.append(cell_xy_f)
+                prerequisites.append(cell_xy_f if cell_fit_xy_f is None else cell_fit_xy_f)
                 outfiles.append(f"{out_prefix}-cells.pmtiles")
                 touch_flag_cmd=valid_and_touch_cmd(outfiles, f"{out_prefix}-cells.done") # this only touch the flag file when all output files exist
                 cmds.append(touch_flag_cmd)
@@ -480,6 +499,10 @@ def run_cartload2(_args):
                 outfiles=[]
                 if not os.path.exists(cell_boundaries_f):
                     raise FileNotFoundError(f"Cell boundaries file not found: {cell_boundaries_f} for model {model_id} in cell parameters (provided by --in-cell-params)")
+                if cell_fit_f is not None:
+                    if not os.path.exists(cell_fit_f):
+                        raise FileNotFoundError(f"Cell fit file not found: {cell_fit_f} for model {model_id} in cell parameters (provided by --in-cell-params). It is written by run_ficture2_multi_cells --cell-fit, which has to be run before packaging")
+                    prerequisites.append(cell_fit_f)
                 if args.pmtiles_ficture2:
                     # punkst only: single-zoom polygons from the vertex table, then the
                     # lower zooms rebuilt from the same vertices. Polygons are kept whole
@@ -489,14 +512,15 @@ def run_cartload2(_args):
                     bnd_z = f"{out_prefix}-boundaries.z{args.polygon_max_zoom}.pmtiles"
                     bnd_layer = re.sub(r"[^A-Za-z0-9_]", "", f"{out_id}boundaries")
                     cmds.append(f"mkdir -p {shlex.quote(args.tmp_dir)}")
+                    bnd_fit_arg = "" if cell_fit_f is None else f", in_fit='{cell_fit_f}'"
                     cmds.append(
                         "python3 -c \"from cartloader.utils.cartload_helper import prepare_punkst_boundaries; "
-                        f"prepare_punkst_boundaries('{cell_boundaries_f}', '{cell_clust_f}', '{bnd_geom}', '{bnd_props}'{', drop_missing=True' if cell_drop_unclustered else ''})\""
+                        f"prepare_punkst_boundaries('{cell_boundaries_f}', '{cell_clust_f}', '{bnd_geom}', '{bnd_props}'{', drop_missing=True' if cell_drop_unclustered else ''}{bnd_fit_arg})\""
                     )
                     cmds.append(" ".join([
                         shlex.quote(ficture2bin), "poly2pmtiles-generic",
                         "--in-tsv", shlex.quote(bnd_props),
-                        "--id-col cell_id", "--string-cols topK",
+                        "--id-col cell_id", "--string-cols topK" if cell_fit_f is None else "--string-cols topK,maxK --float-cols maxP",
                         "--in-geom", shlex.quote(bnd_geom),
                         "--g-icol-id 0 --g-icol-x 1 --g-icol-y 2",
                         "--format MVT",
@@ -526,7 +550,7 @@ def run_cartload2(_args):
                         "cartloader", "run_boundaries2pmtiles",
                         "--in-csv", cell_boundaries_f,
                         "--in-format 10x_xenium",
-                        "--in-clust", cell_clust_f + (" --drop-unclustered" if cell_drop_unclustered else ""),
+                        "--in-clust", cell_clust_f + (" --drop-unclustered" if cell_drop_unclustered else "") + (f" --in-cell-fit {cell_fit_f}" if cell_fit_f is not None else ""),
                         "--out-prefix", f"{out_prefix}-boundaries",
                         "--threads", str(args.threads),
                         "--max-tile-bytes", str(args.max_polygon_tile_bytes),

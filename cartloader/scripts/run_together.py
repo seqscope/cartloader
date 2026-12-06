@@ -2117,7 +2117,7 @@ def cmd_cells(ca, list_files, fic_dir, model_path, cfg, fit_width=None, meta=Non
     return " ".join(parts)
 
 
-def cmd_cartload(fic_sample_dir, cart_dir, sid, cfg, cell_params):
+def cmd_cartload(fic_sample_dir, cart_dir, sid, cfg, cell_params, cell_fit=False):
     cart = cfg.get("cartload", {})
     res = cfg["resources"]
     parts = ["cartloader", "run_cartload2",
@@ -2133,6 +2133,8 @@ def cmd_cartload(fic_sample_dir, cart_dir, sid, cfg, cell_params):
         parts.append(f"--sge-scale {cart['sge_scale']}")
     if cart.get("bin_count") is not None:
         parts.append(f"--bin-count {cart['bin_count']}")
+    if cell_fit:   # --cell-fit: package the fit named by the cell manifests
+        parts.append("--cell-fit")
     return " ".join(parts)
 
 
@@ -2171,7 +2173,7 @@ def cell_aliases(active_cells):
     return [(c["id"], c["alias"], c["sids"]) for c in active_cells if c.get("alias")]
 
 
-def cmd_cartload_multi(fic_dir, cart_root, multi_id, cfg):
+def cmd_cartload_multi(fic_dir, cart_root, multi_id, cfg, cell_fit=False):
     """Package all samples of a joint run via run_cartload2_multi (one call,
     parallel internally, writes per-sample dirs + multi-catalog.yaml)."""
     cart = cfg.get("cartload", {})
@@ -2187,6 +2189,8 @@ def cmd_cartload_multi(fic_dir, cart_root, multi_id, cfg):
         parts.append(f"--sge-scale {cart['sge_scale']}")
     if cart.get("bin_count") is not None:
         parts.append(f"--bin-count {cart['bin_count']}")
+    if cell_fit:   # --cell-fit: package the fit named by the cell manifests
+        parts.append("--cell-fit")
     return " ".join(parts)
 
 
@@ -2775,6 +2779,60 @@ def add_targets(mm, samples, cfg, args):
             cells_deps = [fic_flag] + [d for c in active_cells for d in c["deps"]]
             mm.add_target(cells_flag, cells_deps, cmds + [f"touch {cells_flag}"])
 
+        # --- cell fit (opt-in, --cell-fit) ---
+        # The same command as the cells stage with --cell-fit added: on analyses that the
+        # stage has finished, whenever that was, its own Makefile builds only the fit.
+        # Kept out of the stage so that the fit can neither fail it nor re-run it.
+        # Packaging reads the fit (the per-cluster weights of the cell-point layer, the
+        # fitted cluster of both cell layers), so it is built first.
+        # (not cells.cellfit.done: that flag was written by an earlier form of this option,
+        # whose fit kept the two best clusters only and came after packaging)
+        cellfit_flag = os.path.join(mkdir, "cellfit.done")
+        build_cell_fit = bool(args.cell_fit and active_cells and on("cells"))
+        if build_cell_fit:
+            mm.add_target(cellfit_flag, [cells_flag],
+                          [f"{c['cmd']} --cell-fit" for c in active_cells] + [f"touch {cellfit_flag}"])
+        # Packaging uses the fit when this run builds it, or when an earlier run did and
+        # the cells stage is not selected now (--only cartload --cell-fit after
+        # --only ficture-cells --cell-fit); the flag is then a plain file to depend on.
+        with_cell_fit = build_cell_fit
+        if args.cell_fit and not build_cell_fit:
+            if not active_cells:
+                if on("cells") or on("cartload"):
+                    print(f"WARNING: --cell-fit has no effect for {os.path.basename(os.path.normpath(out_dir))}: "
+                          f"it has no cell analysis to fit.", file=sys.stderr)
+            elif on("cartload") and os.path.exists(cellfit_flag):
+                with_cell_fit = True
+                cfg.setdefault("_file_prereqs", set()).add(cellfit_flag)
+            else:
+                print(f"WARNING: --cell-fit has no effect in this run: the stage that builds the fit "
+                      f"(ficture-cells) is not selected"
+                      + (f" and no fit has been built yet ({cellfit_flag} is missing); the cell layers "
+                         f"are packaged without it" if on("cartload") else "")
+                      + ". Select that stage as well, or leave out --only/--skip.", file=sys.stderr)
+
+        def cart_fit_targets(cart_flag, deps, cmds, fit_cmd):
+            """The packaging target `cart_flag` when the cell fit is on.
+
+            Packaging waits for the fit, but as an order-only prerequisite: adding the fit
+            to a run that is already packaged must not make the packaging flag stale,
+            which would re-run every step after it (images, annotation). What the fit
+            changes in the package gets a flag of its own, <cart_flag>.cellfit.done, with
+            `fit_cmd` as its recipe: the packaging command in a form that rebuilds the
+            cell-point and cell-boundary PMTiles that read the fit and leaves everything
+            else, the catalogs included, as it is. It runs only when the fit is newer than
+            the packaging, i.e. not in the run that packaged with the fit already there
+            (make remakes a target that did not exist when it started, whatever a recipe
+            touched meanwhile, so the test is in the recipe). Returns that flag; the steps
+            that write to the package after packaging must wait for it (order-only)."""
+            fit_flag = cart_flag[:-len(".done")] + ".cellfit.done"
+            mm.add_target(cart_flag, deps + ["|", cellfit_flag], cmds + [f"touch {cart_flag}"])
+            mm.add_target(fit_flag, [cellfit_flag, cart_flag],
+                          [f"if [ {cellfit_flag} -nt {cart_flag} ]; then {fit_cmd}; fi",
+                           f"touch {fit_flag}"])
+            return fit_flag
+
+        cart_fit_flags = {}   # sample id -> flag of the packaged cell fit
         cart_prereq = cells_flag if (active_cells and on("cells")) else fic_flag
         # Likewise for the labels of those clusters, which are deployed while packaging.
         meta_alias_deps = [c["alias"] for c in active_cells if c["deps"]]
@@ -2783,7 +2841,7 @@ def add_targets(mm, samples, cfg, args):
         multi_cart_flag = os.path.join(mkdir, "cartload.done")
         if multi and on("cartload"):
             cmds = [f"mkdir -p {cart_root}",
-                    cmd_cartload_multi(fic_dir, cart_root, multi_id, cfg)]
+                    cmd_cartload_multi(fic_dir, cart_root, multi_id, cfg, cell_fit=with_cell_fit)]
             # Record each alias in the shared multi-catalog and in every per-sample
             # catalog (run_cartload2_multi has written all of them by this point).
             for oid, alias_path in alias_specs:
@@ -2813,8 +2871,13 @@ def add_targets(mm, samples, cfg, args):
                     sample_cart = os.path.join(cart_root, f"{multi_id}-{sid}")
                     cmds += cmd_record_alias(sample_cart, os.path.join(sample_cart, "catalog.yaml"),
                                              cid, alias_path)
-            mm.add_target(multi_cart_flag, [cart_prereq] + meta_alias_deps,
-                          cmds + [f"touch {multi_cart_flag}"])
+            if with_cell_fit:
+                fit_flag = cart_fit_targets(multi_cart_flag, [cart_prereq] + meta_alias_deps, cmds,
+                                            cmds[1] + " --cell-fit-only")
+                cart_fit_flags = {s["id"]: fit_flag for s in grp}
+            else:
+                mm.add_target(multi_cart_flag, [cart_prereq] + meta_alias_deps,
+                              cmds + [f"touch {multi_cart_flag}"])
 
         # --- cartload + images (per sample); collect each sample's post-images flag ---
         sample_ctx = []   # (sample, cart_dir, base_prereq)
@@ -2838,7 +2901,7 @@ def add_targets(mm, samples, cfg, args):
                                for c in active_cells if s["id"] in c["sids"]]
                 if on("cartload"):
                     cmds = [f"mkdir -p {cart_dir}",
-                            cmd_cartload(fic_sample_dir, cart_dir, catalog_id, cfg, cell_params)]
+                            cmd_cartload(fic_sample_dir, cart_dir, catalog_id, cfg, cell_params, cell_fit=with_cell_fit)]
                     for oid, alias_path in alias_specs:
                         cmds += cmd_record_alias(cart_dir, os.path.join(cart_dir, "catalog.yaml"), oid, alias_path)
                     for cid, cname in cell_display_names(active_cells):
@@ -2849,14 +2912,22 @@ def add_targets(mm, samples, cfg, args):
                         if s["id"] in sids:
                             cmds += cmd_record_alias(cart_dir, os.path.join(cart_dir, "catalog.yaml"),
                                                      cid, alias_path)
-                    mm.add_target(cart_flag, [cart_prereq] + meta_alias_deps,
-                                  cmds + [f"touch {cart_flag}"])
+                    if with_cell_fit:
+                        # (run_cartload2 rebuilds its catalog only when the molecule or
+                        # factor layers change, which the fit does not touch)
+                        cart_fit_flags[s["id"]] = cart_fit_targets(cart_flag, [cart_prereq] + meta_alias_deps, cmds, cmds[1])
+                    else:
+                        mm.add_target(cart_flag, [cart_prereq] + meta_alias_deps,
+                                      cmds + [f"touch {cart_flag}"])
 
             img_prereq = cart_flag if on("cartload") else cart_prereq
             img_flag = os.path.join(mkdir, f"images.{s['id']}.done")
             img_cmds = plan_images(cfg, s, cart_dir, multi, transcript.get(s["id"]))
+            # Images and annotation write to the catalogs: they wait for the packaging of
+            # the cell fit, without becoming stale when the fit is added later.
+            after_fit = ["|", cart_fit_flags[s["id"]]] if s["id"] in cart_fit_flags else []
             if img_cmds and on("images"):
-                mm.add_target(img_flag, [img_prereq], img_cmds + [f"touch {img_flag}"])
+                mm.add_target(img_flag, [img_prereq] + after_fit, img_cmds + [f"touch {img_flag}"])
             base_prereq = img_flag if (img_cmds and on("images")) else img_prereq
             sample_ctx.append((s, cart_dir, base_prereq))
 
@@ -2875,13 +2946,14 @@ def add_targets(mm, samples, cfg, args):
             if multi:
                 anno_flag = os.path.join(mkdir, "anno.done")
                 sheet = anno_tissue_sheet(mkdir, grp, args) if args.anno_deep else None
-                mm.add_target(anno_flag, [bp for (_, _, bp) in sample_ctx] + redo,
+                mm.add_target(anno_flag, [bp for (_, _, bp) in sample_ctx] + redo
+                              + (["|"] + sorted(set(cart_fit_flags.values())) if cart_fit_flags else []),
                               [cmd_anno(cart_root, args, multi=True, tissue_sheet=sheet), f"touch {anno_flag}"])
                 anno_prereq = {s["id"]: anno_flag for (s, _, _) in sample_ctx}
             else:
                 for (s, cart_dir, bp) in sample_ctx:
                     anno_flag = os.path.join(mkdir, f"anno.{s['id']}.done")
-                    mm.add_target(anno_flag, [bp] + redo, [cmd_anno(cart_dir, args, tissue=s.get("tissue") if args.anno_deep else None),
+                    mm.add_target(anno_flag, [bp] + redo + (["|", cart_fit_flags[s["id"]]] if s["id"] in cart_fit_flags else []), [cmd_anno(cart_dir, args, tissue=s.get("tissue") if args.anno_deep else None),
                                                     f"touch {anno_flag}"])
                     anno_prereq[s["id"]] = anno_flag
 
@@ -2890,7 +2962,8 @@ def add_targets(mm, samples, cfg, args):
             upload_flags = []
             for (s, cart_dir, bp) in sample_ctx:
                 up_flag = os.path.join(mkdir, f"upload.{s['id']}.done")
-                mm.add_target(up_flag, [anno_prereq.get(s["id"], bp)],
+                # (and on the packaged cell fit, whose PMTiles it uploads)
+                mm.add_target(up_flag, [anno_prereq.get(s["id"], bp)] + [cart_fit_flags[s["id"]]] * (s["id"] in cart_fit_flags),
                               [cmd_upload(cart_dir, args, args.batch), f"touch {up_flag}"])
                 upload_flags.append(up_flag)
             # joint run: also upload multi-catalog.yaml + shared files to the parent dir
@@ -4057,6 +4130,17 @@ def parse_arguments(_args):
                         "punkst (FICTURE2) instead of pmpoint/tippecanoe (cartload.pmtiles = "
                         "\"ficture2\")")
 
+    r.add_argument("--cell-fit", action="store_true",
+                   help="Also fit every cell against the cluster pseudobulk of each cell analysis "
+                        "(run_ficture2_multi_cells --cell-fit): new <id>.cellfit.* tables in the "
+                        "FICTURE directory comparing assigned and fitted clusters, and, in the "
+                        "packaged cell layers, the fitted cluster and its weight (maxK, maxP; "
+                        "cell-point and cell-boundary PMTiles) and the weight of every cluster "
+                        "(cell-point PMTiles). topK stays the assigned cluster. Runs after the "
+                        "cells stage and before packaging; on a finished run, re-running the "
+                        "same command with this flag builds the fit and rebuilds only those "
+                        "PMTiles.")
+
     pub = p.add_argument_group("Publish (opt-in; enable with --anno and/or --s3-upload)")
     pub.add_argument("--anno", action="store_true", help="AI-annotate each sample (requires --tissue and --organism)")
     pub.add_argument("--anno-deep", action="store_true",
@@ -4219,7 +4303,8 @@ def plan_and_run(args, cfg):
     # files written at planning time (cfg["_file_prereqs"]) are not targets but exist.
     valid = set(mm.targets.keys()) | cfg.get("_file_prereqs", set())
     for tgt, (srcs, cmds) in mm.targets.items():
-        mm.targets[tgt] = ([s for s in srcs if s in valid], cmds)
+        # ("|" separates order-only prerequisites; see cart_fit_targets)
+        mm.targets[tgt] = ([s for s in srcs if s in valid or s == "|"], cmds)
 
     resolved = {k: v for k, v in cfg.items() if not k.startswith("_")}
     # (without the planning-only keys of the image specs, e.g. `_given`)

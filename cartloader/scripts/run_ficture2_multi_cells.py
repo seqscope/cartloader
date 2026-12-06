@@ -23,7 +23,7 @@ def parse_arguments(_args):
     run_params.add_argument('--makefn', type=str, help='File name of Makefile to write (default: run_ficture2_multi.mk)')
 
     cmd_params = parser.add_argument_group("Commands", "Commands to run together")
-    cmd_params.add_argument('--all', action='store_true', default=False, help='Enable the standard actions: --sptsv, --lda, --leiden, --umap, --pseudobulk, --heatmap, and --decode. TSNE is not included; add --tsne explicitly to generate it.')
+    cmd_params.add_argument('--all', action='store_true', default=False, help='Enable the standard actions: --sptsv, --lda, --leiden, --umap, --pseudobulk, --heatmap, and --decode. TSNE and --cell-fit are not included; add them explicitly.')
     cmd_params.add_argument('--sptsv', action='store_true', default=False, help='Create SPTSV files for LDA clustering')
     cmd_params.add_argument('--lda', action='store_true', default=False, help='Perform LDA factorization')
     cmd_params.add_argument('--leiden', action='store_true', default=False, help='Generate Leiden clusters based on LDA factorization')
@@ -32,6 +32,7 @@ def parse_arguments(_args):
     cmd_params.add_argument('--pseudobulk', action='store_true', default=False, help='Generate pseudobulk files based on Leiden clusters')
     cmd_params.add_argument('--heatmap', action='store_true', default=False, help='Generate heamap between LDA factors and Leiden clusters')
     cmd_params.add_argument('--decode', action='store_true', default=False, help='Perform pixel-level decoding based on cell clusters.')
+    cmd_params.add_argument('--cell-fit', action='store_true', default=False, help='Fit every cell of the cell matrix against the cluster pseudobulk and write its fitted cluster (topK, topP) next to its assigned cluster (NA for a cell without one), with an agreement table per assigned cluster, and, for packaging, each sample\'s cell-point table with the fitted cluster (maxK), its weight (maxP) and one weight column per cluster attached. run_cartload2 --cell-fit then stores these in the cell-point PMTiles and maxK/maxP in the cell-boundary PMTiles; topK stays the assigned cluster. Opt-in: not part of --all. Needs the cell matrix and the cluster pseudobulk of an earlier or the same invocation. To add it to a finished analysis, repeat that analysis\'s command with --cell-fit added (only the fit is built), then package again with --cell-fit. Given as the only action, it adds its keys to the existing manifests instead of rewriting them.')
 
     inout_params = parser.add_argument_group("Input/Output Parameters", "Input and output parameters for FICTURE")
     inout_params.add_argument('--out-dir', required=True, type=str, help='Output directory')
@@ -309,6 +310,28 @@ def run_ficture2_multi_cells(_args):
         args.decode = True
         # --tsne is deliberately not part of --all: no downstream step consumes the
         # TSNE manifold, and it is expensive on large datasets. Request it explicitly.
+        # --cell-fit is not part of it either: it is an opt-in diagnostic.
+
+    # --cell-fit as the only action adds the fit to a finished analysis. The manifests
+    # list the outputs of the actions of one invocation, so rewriting them here would
+    # drop every other key that packaging reads; the fit keys are merged in instead.
+    fit_only = args.cell_fit and not (args.sptsv or args.lda or args.leiden or args.tsne or args.umap
+                                      or args.pseudobulk or args.heatmap or args.decode)
+
+    def write_manifest(path, manifest, section):
+        if fit_only and os.path.exists(path):
+            with flexopen(path, "rt") as rf:
+                old = json.load(rf)
+            new_keys = {k: v for k, v in manifest[section].items() if "cell_fit" in k}
+            merged = dict(old)
+            merged[section] = {**old.get(section, {}), **new_keys}
+            if merged == old:
+                return
+            manifest = merged
+        tmp_path = f"{path}.tmp"
+        with flexopen(tmp_path, "wt") as wf:
+            json.dump(manifest, wf, indent=4)
+        os.replace(tmp_path, path)
 
     if args.drop_unclustered_cells and args.list_cluster is None:
         raise ValueError("--drop-unclustered-cells requires --list-cluster.")
@@ -945,6 +968,91 @@ def run_ficture2_multi_cells(_args):
         cmds.append(cmd)
         mm.add_target(f"{decode_all_prefix}.done", sample_decode_done_files, cmds)
 
+    cellfit_xy_samples = []   # sample ids that get a cell-point table with the fit attached
+    if args.cell_fit:
+        ## Fit each cell against the cluster pseudobulk. The LDA above places the cells on
+        ## the LDA factors, and the clusters are assigned (Leiden or --list-cluster); this
+        ## step asks which cluster's expression profile each cell's own counts fit best, so
+        ## that assigned and fitted labels can be compared cell by cell. It reads the cell
+        ## matrix, hence covers the cells without a cluster too (which
+        ## --drop-unclustered-cells leaves out of the cluster table). It is opt-in and no
+        ## other step of this script depends on it; its targets come last, so in a serial
+        ## run a failure here cannot keep another step from being built. Packaging
+        ## (run_cartload2) reads its per-sample tables, so the fit has to be built first.
+        if args.sptsv_prefix is not None:
+            sptsv_prefix = args.sptsv_prefix
+        else:
+            sptsv_prefix = os.path.join(args.out_dir, args.out_prefix) + ".sptsv"
+        leiden_prefix = os.path.join(args.out_dir, args.out_prefix) + ".leiden"
+        pseudobulk_prefix = os.path.join(args.out_dir, args.out_prefix) + ".leiden.pseudobulk"
+        cellfit_prefix = os.path.join(args.out_dir, args.out_prefix) + ".cellfit"
+        helper = f"{args.python} -c \"from cartloader.utils.ficture2_helper import "
+
+        # A fit made before the per-cluster weights were kept (lda4hex --topk-only) holds
+        # the two best clusters only: fit again.
+        if os.path.exists(f"{cellfit_prefix}.multi.done") and os.path.exists(f"{cellfit_prefix}.results.tsv"):
+            with flexopen(f"{cellfit_prefix}.results.tsv", "rt") as rf:
+                old_fit = "K1" in rf.readline().rstrip("\r\n").split("\t")
+            if old_fit:
+                logger.warning(f"{cellfit_prefix}.results.tsv holds the best clusters only (an earlier --cell-fit); the cells are fitted again to keep the weight of every cluster")
+                if not args.dry_run:
+                    os.remove(f"{cellfit_prefix}.multi.done")
+
+        cmds = cmd_separator([], f"Fitting cells against the cluster pseudobulk...")
+        cmds.append(f"touch '{cellfit_prefix}.begin'")
+        # The model of the fit is the pseudobulk without a column named NA (the
+        # placeholder cluster of a sample that --list-cluster does not cover): NA must
+        # keep meaning "no cluster" in the tables below.
+        cmds.append(f"{helper}write_cell_fit_model; "
+                    f"write_cell_fit_model('{pseudobulk_prefix}.tsv', '{cellfit_prefix}.model.tsv')\"")
+        # The result has one weight column per model column, named by its 0-based
+        # position; join_cell_fit and join_cell_fit_xy translate the positions through
+        # the model header and take the best clusters from the row.
+        cmd = f"{ficture2bin} lda4hex --model-prior '{cellfit_prefix}.model.tsv' --projection-only --in-data '{sptsv_prefix}.randomized.tsv' --in-meta '{sptsv_prefix}.json' --out-prefix '{cellfit_prefix}' --transform --residuals --temp-dir '{cellfit_prefix}_lda4hex' --seed {args.seed} --threads {args.threads}"
+        cmds.append(cmd)
+        cmds.append(f"rm -rf '{cellfit_prefix}_lda4hex'")
+        cmds.append(f"{helper}join_cell_fit; "
+                    f"join_cell_fit('{cellfit_prefix}.results.tsv', '{cellfit_prefix}.unit_stats.tsv', '{leiden_prefix}.tsv.gz', "
+                    f"'{cellfit_prefix}.model.tsv', '{cellfit_prefix}.tsv.gz', '{cellfit_prefix}.agreement.tsv', '{cellfit_prefix}.confusion.tsv', "
+                    f"data_tsv='{sptsv_prefix}.randomized.tsv')\"")
+        cmds.append(f"[ -f '{cellfit_prefix}.tsv.gz' ] && [ -f '{cellfit_prefix}.agreement.tsv' ] && [ -f '{cellfit_prefix}.confusion.tsv' ] && touch '{cellfit_prefix}.multi.done'" )
+        mm.add_target(f"{cellfit_prefix}.multi.done", [f"{sptsv_prefix}.done", f"{pseudobulk_prefix}.multi.done"], cmds)
+
+        deps = [f"{cellfit_prefix}.multi.done"]
+        for sample_id in in_samples:
+            ## the sample's rows of the joint table (the fit is always against the joint pseudobulk)
+            cmds = cmd_separator([], f"Extracting the cell fit of sample {sample_id}...")
+            sample_cellfit_prefix = f"{args.out_dir}/samples/{sample_id}/{sample_id}.{args.out_prefix}.cellfit"
+            cmd = f"{args.gzip} -cd '{cellfit_prefix}.tsv.gz' | awk -F'\\t' 'NR==1 || $1==\"{sample_id}\"' | cut -f 2- | {args.gzip} -c > '{sample_cellfit_prefix}.tsv.gz'"
+            cmds.append(cmd)
+            cmds.append(f"[ -f '{sample_cellfit_prefix}.tsv.gz' ] && touch '{sample_cellfit_prefix}.done'" )
+            mm.add_target(f"{sample_cellfit_prefix}.done", [f"{cellfit_prefix}.multi.done"], cmds)
+            deps.append(f"{sample_cellfit_prefix}.done")
+
+        ## The cell-point table of each sample with the fit attached: the table behind the
+        ## cell-point PMTiles (<sample>.<id>.leiden.xy.tsv.gz: its cells, its columns, topK
+        ## the assigned cluster) plus the fitted cluster and weight (maxK, maxP) and the
+        ## weight of every cluster. All samples are written in one pass over the fit.
+        ## A sample has that table when its per-cell scatter was drawn (see --leiden);
+        ## without --leiden in this invocation, when the file is there.
+        xy_fmt = f"{args.out_dir}/samples/{{sample}}/{{sample}}.{args.out_prefix}.leiden.xy.tsv.gz"
+        cellfit_xy_fmt = f"{args.out_dir}/samples/{{sample}}/{{sample}}.{args.out_prefix}.cellfit.xy.tsv.gz"
+        cellfit_xy_samples = [s for s in in_samples
+                              if (s in xy_samples if args.leiden else os.path.exists(xy_fmt.replace("{sample}", s)))]
+        if cellfit_xy_samples:
+            cmds = cmd_separator([], f"Attaching the cell fit to the cell-point tables...")
+            cmds.append(f"{helper}join_cell_fit_xy; "
+                        f"join_cell_fit_xy('{cellfit_prefix}.results.tsv', '{cellfit_prefix}.model.tsv', {cellfit_xy_samples!r}, "
+                        f"'{xy_fmt}', '{cellfit_xy_fmt}', gzip='{args.gzip}')\"")
+            cellfit_xy_files = [cellfit_xy_fmt.replace("{sample}", s) for s in cellfit_xy_samples]
+            cmds.append(" && ".join(f"[ -f '{f}' ]" for f in cellfit_xy_files) + f" && touch '{cellfit_prefix}.xy.done'")
+            mm.add_target(f"{cellfit_prefix}.xy.done", [f"{cellfit_prefix}.multi.done"] + ([f"{leiden_prefix}.done"] if args.leiden else []), cmds)
+            deps.append(f"{cellfit_prefix}.xy.done")
+        ## final target
+        cmds = cmd_separator([], f"Finalizing the cell fit for all samples...")
+        cmds.append(f"touch '{cellfit_prefix}.done'")
+        mm.add_target(f"{cellfit_prefix}.done", deps, cmds)
+
     ## step 4. write the output JSON file for each sample
     json_each_targets = []
     for i in range(len(in_samples)):
@@ -1030,6 +1138,14 @@ def run_ficture2_multi_cells(_args):
             out_cell_params["decode_scale"] = str(args.decode_scale)
             #out_cell_params["pixel_tsv_path"] = f"{sample_prefix}.pixel.tsv.gz"
 
+        if args.cell_fit:
+            out_cell_params["cell_fit_path"] = f"{sample_prefix}.cellfit.tsv.gz"
+            if sample in cellfit_xy_samples:
+                # read by run_cartload2 --cell-fit in place of cell_xy_path for the cell-point PMTiles
+                out_cell_params["cell_fit_xy_path"] = f"{sample_prefix}.cellfit.xy.tsv.gz"
+            out_cell_params["shared_cell_fit_path"] = f"{shared_prefix}.cellfit.tsv.gz"
+            out_cell_params["cell_fit_agreement_path"] = f"{shared_prefix}.cellfit.agreement.tsv"
+
         if args.tsne or args.umap:
             out_cell_params["manifolds"] = out_manifolds
         if n_samples > 1:
@@ -1042,8 +1158,7 @@ def run_ficture2_multi_cells(_args):
             out_cell_params["cell_boundaries_path"] = samp2boundaries[sample]
         out_json = { "cell_params": out_cell_params }
 
-        out_json_path = sample_out_json
-        json.dump(out_json, flexopen(out_json_path, "wt"), indent=4)
+        write_manifest(sample_out_json, out_json, "cell_params")
 
     ## write the shared multi-sample cell manifest (points to per-sample JSONs + shared cell components)
     sp = args.out_prefix   # paths relative to --out-dir
@@ -1058,6 +1173,9 @@ def run_ficture2_multi_cells(_args):
     if args.heatmap:
         shared["shared_cluster_model_heatmap_pdf"] = f"{sp}.heatmap.pdf"
         shared["shared_cluster_model_heatmap_tsv"] = f"{sp}.heatmap.normfrac.tsv"
+    if args.cell_fit:
+        shared["shared_cell_fit_path"] = f"{sp}.cellfit.tsv.gz"
+        shared["cell_fit_agreement_path"] = f"{sp}.cellfit.agreement.tsv"
     shared_manifolds = {}
     if args.tsne:
         shared_manifolds["tsne"] = {"tsv": f"{sp}.tsne.leiden.tsv.gz", "png": f"{sp}.tsne.png"}
@@ -1074,7 +1192,7 @@ def run_ficture2_multi_cells(_args):
         "shared": shared,
     }
     multi_json_path = os.path.join(args.out_dir, f"ficture.multi.{args.out_prefix}.params.json")
-    json.dump(multi_manifest, flexopen(multi_json_path, "wt"), indent=4)
+    write_manifest(multi_json_path, multi_manifest, "shared")
 
     ## write makefile
     if len(mm.targets) == 0:
