@@ -8,47 +8,68 @@ log_message <- function(msg) {
   cat(sprintf("[%s] %s", format(Sys.time(), "%Y-%m-%d %H:%M:%S"), msg), "\n", sep = "")
 }
 
-prepare_topic_matrix <- function(df, meta_cols, sqrt_transform = TRUE, zero_fill = TRUE) {
+# Build the numeric topic matrix one column at a time, so the peak is the input
+# table plus one matrix rather than several full-size intermediate copies (at
+# 1.3M rows x 192 topics each copy is ~2 GB). With drop_topic_cols = TRUE each
+# topic column is also removed from `df` BY REFERENCE as soon as it is copied,
+# leaving the caller's data.table with only its metadata columns.
+prepare_topic_matrix <- function(df, meta_cols, sqrt_transform = TRUE, zero_fill = TRUE,
+                                 drop_topic_cols = FALSE) {
   topic_cols <- setdiff(names(df), meta_cols)
   if (length(topic_cols) == 0) {
     stop("No topic columns detected after excluding metadata columns.")
   }
 
-  topic_dt <- copy(df[, ..topic_cols])
-  original_na_counts <- vapply(topic_dt, function(col) sum(is.na(col)), integer(1))
-  topic_dt[, (topic_cols) := lapply(.SD, function(col) type.convert(col, as.is = TRUE)), .SDcols = topic_cols]
+  mat <- matrix(0, nrow = nrow(df), ncol = length(topic_cols),
+                dimnames = list(NULL, topic_cols))
+  n_na <- 0
+  coerced_cols <- character(0)
+  has_negative <- FALSE
 
-  non_numeric_cols <- topic_cols[!vapply(topic_dt, is.numeric, logical(1))]
-  if (length(non_numeric_cols) > 0) {
-    stop(sprintf("Topic columns must be numeric; unable to convert: %s", paste(non_numeric_cols, collapse = ", ")))
+  for (j in seq_along(topic_cols)) {
+    nm <- topic_cols[j]
+    col <- df[[nm]]
+    if (!is.numeric(col)) {
+      na_before <- sum(is.na(col))
+      col <- type.convert(col, as.is = TRUE)
+      if (!is.numeric(col)) {
+        # columns before j were already validated (and possibly dropped from df)
+        rest <- topic_cols[j:length(topic_cols)]
+        non_numeric <- rest[!vapply(rest, function(x) {
+          is.numeric(type.convert(df[[x]], as.is = TRUE))
+        }, logical(1))]
+        stop(sprintf("Topic columns must be numeric; unable to convert: %s",
+                     paste(non_numeric, collapse = ", ")))
+      }
+      if (sum(is.na(col)) > na_before) coerced_cols <- c(coerced_cols, nm)
+    }
+    col <- as.numeric(col)
+    if (anyNA(col)) {
+      na_idx <- is.na(col)
+      n_na <- n_na + sum(na_idx)
+      if (isTRUE(zero_fill)) col[na_idx] <- 0
+    }
+    neg_idx <- which(col < 0)
+    if (length(neg_idx) > 0) {
+      has_negative <- TRUE
+      col[neg_idx] <- 0
+    }
+    if (isTRUE(sqrt_transform)) col <- sqrt(col)
+    mat[, j] <- col
+    if (isTRUE(drop_topic_cols)) set(df, j = nm, value = NULL)
   }
 
-  new_na_counts <- vapply(topic_dt, function(col) sum(is.na(col)), integer(1))
-  na_diff <- new_na_counts - original_na_counts
-  if (any(na_diff > 0)) {
-    warn_cols <- names(na_diff)[na_diff > 0]
+  if (length(coerced_cols) > 0) {
     log_message(sprintf(
       "Warning: Non-numeric values coerced to NA in columns: %s",
-      paste(warn_cols, collapse = ", ")
+      paste(coerced_cols, collapse = ", ")
     ))
   }
-
-  mat <- as.matrix(topic_dt)
-
-  if (anyNA(mat)) {
-    n_na <- sum(is.na(mat))
+  if (n_na > 0) {
     log_message(sprintf("Warning: %d NA values in numeric matrix; coercing NAs to 0.", n_na))
-    if (isTRUE(zero_fill)) {
-      mat[is.na(mat)] <- 0
-    }
   }
-  if (any(mat < 0, na.rm = TRUE)) {
+  if (has_negative) {
     log_message("Warning: negative values found; clipping to 0 before sqrt.")
-    mat[mat < 0] <- 0
-  }
-
-  if (isTRUE(sqrt_transform)) {
-    mat <- sqrt(mat)
   }
 
   list(matrix = mat, topic_cols = topic_cols)
@@ -98,36 +119,74 @@ estimate_annoy_index_bytes <- function(n_items, n_dims) {
   n_items * (12 + 4 * n_dims) * 1.6
 }
 
+# Metrics uwot can hand to HNSW (RcppHNSW).
+hnsw_metrics <- c("euclidean", "cosine", "correlation")
+
+# Pick the nearest-neighbour backend. HNSW builds and searches its index on all
+# threads and keeps it in memory. Annoy builds its index on ONE thread (only the
+# search is parallel) and, when multithreaded, writes it to disk and memory-maps
+# it, so at millions of rows it is several times slower -- and far worse when
+# the index file lands on a network filesystem. Annoy stays as the fallback for
+# when RcppHNSW is not installed or the metric is not one HNSW supports.
+pick_nn_method <- function(metric, nn_method = "auto") {
+  if (!identical(nn_method, "auto")) {
+    if (identical(nn_method, "hnsw") && !requireNamespace("RcppHNSW", quietly = TRUE)) {
+      stop("--nn-method hnsw requires the R package RcppHNSW: install.packages('RcppHNSW')")
+    }
+    return(nn_method)
+  }
+  if (!(metric %in% hnsw_metrics)) {
+    log_message(sprintf("Metric '%s' is not supported by HNSW; using Annoy.", metric))
+    return("annoy")
+  }
+  if (!requireNamespace("RcppHNSW", quietly = TRUE)) {
+    log_message(paste("Warning: R package RcppHNSW is not installed; falling back to Annoy, whose",
+                      "index build is single-threaded and slow for large inputs.",
+                      "Install it with install.packages('RcppHNSW')."))
+    return("annoy")
+  }
+  "hnsw"
+}
+
 run_umap_embedding <- function(mat, n_neighbors = 50, threads = 8, pca_dims = 0, metric = "cosine",
-                               tmp_dir = NULL) {
+                               tmp_dir = NULL, nn_method = "auto", verbose = TRUE) {
   pca_arg <- if (pca_dims > 0) pca_dims else NULL
+  nn_method <- pick_nn_method(metric, nn_method)
+  log_message(sprintf("Nearest-neighbor method: %s (%d threads)", nn_method, threads))
 
-  if (is.null(tmp_dir) || identical(tmp_dir, "")) {
-    tmp_dir <- tempdir(check = TRUE)
-  }
-  if (!dir.exists(tmp_dir)) {
-    dir.create(tmp_dir, recursive = TRUE, showWarnings = FALSE)
-  }
-  if (!dir.exists(tmp_dir)) {
-    stop("Could not create UMAP temporary directory: ", tmp_dir)
-  }
-  tmp_dir <- normalizePath(tmp_dir)
-
-  if (threads > 1 && !identical(tmp_dir, normalizePath(tempdir()))) {
-    redirect_uwot_nn_index_dir(tmp_dir)
-  }
-  log_message(sprintf("NN index dir: %s (estimated index size ~%.2f GB)",
-                      tmp_dir, estimate_annoy_index_bytes(nrow(mat), ncol(mat)) / 1e9))
-
-  uwot::umap2(
+  umap_args <- list(
     X            = mat,
     metric       = metric,
     n_components = 2,
     n_neighbors  = n_neighbors,
     n_threads    = threads,
     pca          = pca_arg,
-    tmpdir       = tmp_dir   # ignored by uwot <= 0.2.4, see above; kept for when upstream fixes it
+    nn_method    = nn_method,
+    verbose      = verbose    # per-stage timestamps (NN build/search, init, optimization)
   )
+
+  # Only Annoy writes an on-disk index, and only when multithreaded.
+  if (identical(nn_method, "annoy")) {
+    if (is.null(tmp_dir) || identical(tmp_dir, "")) {
+      tmp_dir <- tempdir(check = TRUE)
+    }
+    if (!dir.exists(tmp_dir)) {
+      dir.create(tmp_dir, recursive = TRUE, showWarnings = FALSE)
+    }
+    if (!dir.exists(tmp_dir)) {
+      stop("Could not create UMAP temporary directory: ", tmp_dir)
+    }
+    tmp_dir <- normalizePath(tmp_dir)
+
+    if (threads > 1 && !identical(tmp_dir, normalizePath(tempdir()))) {
+      redirect_uwot_nn_index_dir(tmp_dir)
+    }
+    log_message(sprintf("NN index dir: %s (estimated index size ~%.2f GB)",
+                        tmp_dir, estimate_annoy_index_bytes(nrow(mat), ncol(mat)) / 1e9))
+    umap_args$tmpdir <- tmp_dir   # ignored by uwot <= 0.2.4, see above; kept for when upstream fixes it
+  }
+
+  do.call(uwot::umap2, umap_args)
 }
 
 load_colormap <- function(

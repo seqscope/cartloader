@@ -152,9 +152,14 @@ def add_umap_targets(
     input_tsv,
     color_map,
     out_prefix,
-    subtitle
+    subtitle,
+    threads=None
 ):
-    """Add Makefile targets for UMAP generation and visualization for a model."""
+    """Add Makefile targets for UMAP generation and visualization for a model.
+
+    `threads` is forwarded to create_umap.r (--threads); when None the R script's
+    own default applies.
+    """
     umap_tsv = f"{out_prefix}.umap.tsv.gz"
     umap_png = f"{out_prefix}.umap.png"
     umap_single_prob_png = f"{out_prefix}.umap.single.prob.png"
@@ -164,7 +169,7 @@ def add_umap_targets(
         f"Rscript '{create_umap_rscript}'",
         f"--input '{input_tsv}'",
         f"--out-prefix '{out_prefix}'"
-    ])
+    ] + ([f"--threads {threads}"] if threads else []))
     _append_with_tmpdir(cmds, f"{out_prefix}_create_umap", cmd)
     mm.add_target(umap_tsv, [f"{out_prefix}.done", color_map], cmds)
 

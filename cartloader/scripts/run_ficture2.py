@@ -424,6 +424,7 @@ def run_ficture2(_args):
                     color_map=color_map,
                     out_prefix=model_prefix,
                     subtitle=model_id,
+                    threads=args.threads,
                 )
 
     # - decode

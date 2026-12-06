@@ -886,7 +886,8 @@ def run_ficture2_multi(_args):
                 input_tsv=f"{model_prefix}.results.tsv.gz",
                 color_map=color_map,
                 out_prefix=model_prefix,
-                subtitle=f"{model_id} - shared"
+                subtitle=f"{model_id} - shared",
+                threads=args.threads
             )
 
         # 3) Sample-specific LDA projection
@@ -911,7 +912,8 @@ def run_ficture2_multi(_args):
                                 input_tsv=f"{sample_lda_prefix}.results.tsv.gz",
                                 color_map=color_map,
                                 out_prefix=sample_lda_prefix,
-                                subtitle=f"{model_id} - sample specific ({sample})")
+                                subtitle=f"{model_id} - sample specific ({sample})",
+                                threads=args.threads)
         cmds = cmd_separator([], f"Finishing LDA projection for each sample for model {model_id}...")
         cmds.append(f"touch '{model_prefix}_each.done'")
         mm.add_target(f"{model_prefix}_each.done", lda_each_targets, cmds)

@@ -673,7 +673,7 @@ def run_ficture2_multi_cells(_args):
         cmds = cmd_separator([], f"Generating UMAP manifolds...")
         cmds.append(f"touch {umap_prefix}.umap.begin")
         create_umap_rscript=f"{repo_dir}/cartloader/r/create_umap.r"
-        cmd = f"{args.R} '{create_umap_rscript}' --input '{lda_prefix}.results.tsv' --out-prefix '{umap_prefix}' --tsv-colname-meta random_key sample_id cell_id"
+        cmd = f"{args.R} '{create_umap_rscript}' --input '{lda_prefix}.results.tsv' --out-prefix '{umap_prefix}' --tsv-colname-meta random_key sample_id cell_id --threads {args.threads}"
         cmds.append(cmd)
 
         ## draw UMAP manifolds
@@ -692,7 +692,7 @@ def run_ficture2_multi_cells(_args):
             if n_samples == 1: ## if sample size is 1, do not rerun TSNE
                 cmd = f"{args.gzip} -cd {umap_prefix}.umap.tsv.gz | cut -f 1,3- | {args.gzip} -c > '{sample_umap_prefix}.umap.tsv.gz'"
             else:
-                cmd = f"{args.R} '{create_umap_rscript}' --input '{sample_lda_prefix}.results.tsv' --out-prefix '{sample_umap_prefix}' --tsv-colname-meta random_key cell_id"
+                cmd = f"{args.R} '{create_umap_rscript}' --input '{sample_lda_prefix}.results.tsv' --out-prefix '{sample_umap_prefix}' --tsv-colname-meta random_key cell_id --threads {args.threads}"
             cmds.append(cmd)
 
             draw_manifold_rscript=f"{repo_dir}/cartloader/r/draw_manifold_clust.r"
