@@ -16,6 +16,7 @@ def parse_arguments(_args):
     inout_params.add_argument('--in-csv', type=str, help='Input CSV file to be containing cell boundaries')
 #   inout_params.add_argument('--in-parquet', type=str, help='Input Parquet file to be containing cell boundaries')
     inout_params.add_argument('--in-clust', type=str, required=True, help='Input CSV/TSV file containing cluster information per cell')
+    inout_params.add_argument('--drop-unclustered', action='store_true', default=False, help='Leave out the boundaries of cells that have no cluster in --in-clust (or whose cluster is NA) instead of writing them with cluster NA')
     inout_params.add_argument('--out-prefix', required= True, type=str, help='The output prefix. New directory will be created if needed')  
     inout_params.add_argument('--out-colname-clust', type=str, default='topK', help='Column name to be used for cluster information in the output pmtiles. Default: topK')
     inout_params.add_argument('--in-format', type=str, choices=['10x_xenium', 'cosmx_smi', 'vizgen_merscope', 'generic'], default='generic', help='Input format type. Default: generic')
@@ -124,13 +125,15 @@ def run_boundaries2pmtiles(_args):
                     current_cell_id = cell_id
                 if cell_id != current_cell_id:
                     clusteridx = bcd2clust.get(current_cell_id, "NA")
-                    wf.write(f'{{"type": "Feature", "geometry": {{"type": "Polygon", "coordinates": [[{",".join(current_vertices)}]]}}, "properties": {{"cell_id": "{current_cell_id}", "topK": "{clusteridx}"}}}}\n')
+                    if not (args.drop_unclustered and clusteridx == "NA"):
+                        wf.write(f'{{"type": "Feature", "geometry": {{"type": "Polygon", "coordinates": [[{",".join(current_vertices)}]]}}, "properties": {{"cell_id": "{current_cell_id}", "topK": "{clusteridx}"}}}}\n')
                     current_cell_id = cell_id
                     current_vertices = []
                 current_vertices.append(f'[{x},{y}]')
             if current_cell_id is not None:
                 clusteridx = bcd2clust.get(current_cell_id, "NA")
-                wf.write(f'{{"type": "Feature", "geometry": {{"type": "Polygon", "coordinates": [[{",".join(current_vertices)}]]}}, "properties": {{"cell_id": "{current_cell_id}", "topK": "{clusteridx}"}}}}\n')
+                if not (args.drop_unclustered and clusteridx == "NA"):
+                    wf.write(f'{{"type": "Feature", "geometry": {{"type": "Polygon", "coordinates": [[{",".join(current_vertices)}]]}}, "properties": {{"cell_id": "{current_cell_id}", "topK": "{clusteridx}"}}}}\n')
     else:
         raise NotImplementedError(f"Input format {args.in_format} is not implemented yet")
 

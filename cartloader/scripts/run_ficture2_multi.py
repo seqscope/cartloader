@@ -1,11 +1,12 @@
 import sys, os, gzip, argparse, logging, shutil, subprocess, inspect, json
 import pandas as pd
 from cartloader.utils.minimake import minimake
-from cartloader.utils.utils import cmd_separator, scheck_app, add_param_to_cmd, read_minmax, flexopen, execute_makefile, write_dict_to_file
+from cartloader.utils.utils import cmd_separator, scheck_app, sort_cmd, add_param_to_cmd, read_minmax, flexopen, execute_makefile, write_dict_to_file
 from cartloader.utils.ficture2_helper import (
     define_lda_runs,
     define_decode_runs,
     add_umap_targets,
+    resolve_tile_size,
 )
 
 repo_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -24,6 +25,8 @@ def parse_arguments(_args):
     run_params.add_argument('--dry-run', action='store_true', default=False, help='Generate the Makefile, and print commands without executing them')
     run_params.add_argument('--restart', action='store_true', default=False, help='Ignore existing outputs and start from the beginning')
     run_params.add_argument('--threads', type=int, default=8, help='Maximum number of threads per job (default: 8)')
+    run_params.add_argument('--tmp-dir', type=str, default=None, help='Temporary directory passed to punkst multisample-prepare and pixel-decode as --temp-dir, and to sort as -T unless --sort already sets one (default: <out-dir>/tmp)')
+    run_params.add_argument('--max-ram-gb', type=float, default=64, help='Best-effort RAM target (decimal GB) passed to punkst pixel-decode --max-ram-gb; not a hard limit, applies per pixel-decode job. Set 0 to disable (default: 64)')
     run_params.add_argument('--n-jobs', type=int, default=2, help='Number of parallel jobs to run (default: 2)')
     run_params.add_argument('--makefn', type=str, default="run_ficture2_multi.mk", help='File name of Makefile to write (default: run_ficture2_multi.mk)')
 
@@ -49,11 +52,12 @@ def parse_arguments(_args):
     aux_params.add_argument('--colidx-feature',  type=int, default=3, help='Column index for feature in the --in-transcript (default: 3)')
     aux_params.add_argument('--colidx-count',  type=int, default=4, help='Column index for intensity in the --in-transcript (default: 4)')
     # tile
-    aux_params.add_argument('--tile-size', type=int, default=500, help='Tile size for tiling (default: 500)')
+    aux_params.add_argument('--tile-size', type=int, default=None, help='Tile size (um) for tiling. Must be at least 20x the hexagon side length (width/sqrt(3)) of the widest hexagon (default: 500, raised automatically as needed for wide hexagons, e.g. 600 for width 48)')
     aux_params.add_argument('--tile-buffer', type=int, default=1000, help='Tile buffer for tiling (default: 1000)')
     aux_params.add_argument('--seed', type=int, default=1, help='Random seed for random number generation (default: 1)')
     # segmentation - ficture
-    aux_params.add_argument('--min-count-per-sample', type=int, default=50, help='Minimum count per sample in the tiled SGE (default: 50)')
+    aux_params.add_argument('--min-ct-per-feature-prepare', type=int, default=1, help='Minimum count a feature must have in every sample to enter the joint hexagon file and the models built on it (punkst multisample-prepare --min-total-count-per-sample; default: 1, i.e. a feature missing from any sample is left out of the joint model. Set 0 to keep every feature seen in any sample). The tiled transcripts and feature lists keep every feature: multi.features.tsv is written by a looser rule (total count over all samples at least this value)')
+    aux_params.add_argument('--min-ct-per-feature-hexagon', type=int, default=20, help='Minimum total count (summed over all samples) for a feature to be used when training a model on the hexagons, and hence in pixel decoding (default: 20). The hexagon files, the tiled transcripts and the packaged feature list keep every feature. Not applied when projecting a --pretrained-model, which defines its own features')
     aux_params.add_argument('--min-ct-per-unit-hexagon', type=int, default=50, help='Minimum count per hexagon in hexagon segmentation in FICTURE compatible format (default: 50)')
     aux_params.add_argument('--min-ct-per-unit-train', type=int, default=None, help='Minimum count per hexagon during LDA training/projection, counted over the features the analysis actually uses (default: punkst default). Worth raising/lowering when the feature filters below restrict the analysis to a small panel, since --min-ct-per-unit-hexagon is applied earlier, over all features.')
     # minibatch
@@ -179,11 +183,11 @@ def prepare_cmd(args, ficture2bin, widths=()):
         f"--icol-feature {args.colidx_feature-1}",
         f"--icol-int {args.colidx_count-1}",
         f"--skip 1 --skip-last-is-header",
-        f"--temp-dir '{args.out_dir}/tmp'",
+        f"--temp-dir '{args.tmp_dir}'",
         f"--tile-size {args.tile_size}",
         f"--tile-buffer {args.tile_buffer}",
         f"--threads {args.threads}",
-        f"--min-total-count-per-sample {args.min_count_per_sample}",
+        f"--min-total-count-per-sample {args.min_ct_per_feature_prepare}",
         # No feature filter here on purpose: this step writes the tiled TSV, the per-sample
         # feature lists and multi.features.tsv, all of which packaging reads and which must
         # therefore keep every gene. Filtering happens at LDA time (see add_feature_select_target).
@@ -245,7 +249,7 @@ def add_multisample_prepare_targets(mm, args, ficture2bin, in_samples, sample2ts
         stamp_settings(hex_flag(args, width), settings_path, {
             "samples": [[s, sample2tsv[s]] for s in in_samples],  # order sets each sample's index in the joint file
             "hex_grid_dist": width,
-            "min_count_per_sample": args.min_count_per_sample,
+            "min_ct_per_feature_prepare": args.min_ct_per_feature_prepare,
             "min_ct_per_unit_hexagon": args.min_ct_per_unit_hexagon,
         }, per_sample + joint, [tiles_flag(args)], adopt)
 
@@ -302,8 +306,11 @@ def add_feature_select_target(mm, args, hex_flags, adopt=False):
     restriction because it maps pixels through the model's features. Nothing else reads
     it, which is what keeps the tiled TSV and the packaged feature list complete.
     """
-    if not any([args.include_feature_list, args.exclude_feature_list,
-                args.include_feature_regex, args.exclude_feature_regex]):
+    # The total-count threshold only shapes a model trained here; a pretrained model
+    # brings its own feature space.
+    min_count = args.min_ct_per_feature_hexagon if args.pretrained_model is None else 0
+    if min_count <= 0 and not any([args.include_feature_list, args.exclude_feature_list,
+                                   args.include_feature_regex, args.exclude_feature_regex]):
         return None
 
     union_features = f"{args.out_dir}/multi.union_features.tsv"
@@ -319,6 +326,8 @@ def add_feature_select_target(mm, args, hex_flags, adopt=False):
         parts.append(f"--include-regex '{args.include_feature_regex}'")
     if args.exclude_feature_regex:
         parts.append(f"--exclude-regex '{args.exclude_feature_regex}'")
+    if min_count > 0:
+        parts.append(f"--min-count {min_count}")
     cmds.append(" ".join(parts))
     # Rerun when the filters change (settings file, list files) or the sample list does
     # (tiling flag). Order-only on the hexagon steps (after "|"): each rewrites the union
@@ -413,7 +422,7 @@ def add_lda_training_target(mm, args, ficture2bin, n_factor, train_width, model_
     # 4) DE
     cmds = cmd_separator([], f" LDA DE/report for {train_width}um and {n_factor} factors...")
     cmds.append(f"'{args.spatula}' diffexp-model-matrix --tsv1 '{lda_model_matrix}' --out '{lda_de}' --min-count {args.de_min_ct_per_feature} --max-pval {args.de_max_pval} --min-fc {args.de_min_fold}")
-    cmds.append(f"({args.gzip} -cd '{lda_de}.de.marginal.tsv.gz' | head -1 | sed 's/^Feature/gene/'; {args.gzip} -cd '{lda_de}.de.marginal.tsv.gz' | tail -n +2 | sort -k 2,2n -k 3,3gr;) > '{lda_de}'")
+    cmds.append(f"({args.gzip} -cd '{lda_de}.de.marginal.tsv.gz' | head -1 | sed 's/^Feature/gene/'; {args.gzip} -cd '{lda_de}.de.marginal.tsv.gz' | tail -n +2 | {sort_cmd(args.sort, args.tmp_dir)} -k 2,2n -k 3,3gr;) > '{lda_de}'")
     cmds.append(f"rm -f '{lda_de}.de.marginal.tsv.gz'")
     #cmds.append(f"{ficture2de} --input {lda_model_matrix} --output {lda_de} --feature_label Feature --min_ct_per_feature {args.min_ct_per_feature} --max_pval_output {args.de_max_pval} --min_fold_output {args.de_min_fold}")
     cmd = " ".join([
@@ -491,6 +500,7 @@ def add_pixel_decode_target_per_sample(mm, args, ficture2bin, ficture2report, mo
     #decode_fit_bin = f"{decode_prefix}.bin"
     #decode_fit_tsv = f"{decode_prefix}.tsv"
     decode_de = f"{decode_prefix}.bulk_chisq.tsv"
+    decode_temp_dir = os.path.join(args.tmp_dir, f"{sample}_{decode_id}")
 
     cmds = cmd_separator([], f"Performing pixel-decode, ID {decode_id} for sample {sample}...")
     cmds.append(f"touch '{decode_prefix}.bin.begin'")
@@ -499,7 +509,7 @@ def add_pixel_decode_target_per_sample(mm, args, ficture2bin, ficture2report, mo
         f"--model '{model_path}'",
         f"--in-tsv '{args.out_dir}/samples/{sample}/{sample}.tiled.tsv'",
         f"--in-index '{args.out_dir}/samples/{sample}/{sample}.tiled.index'",
-        f"--temp-dir '{args.out_dir}/tmp/{sample}_{decode_id}'",
+        f"--temp-dir '{decode_temp_dir}'",
         f"--out-pref '{decode_prefix}'",
         f"--icol-x {args.colidx_x-1}",
         f"--icol-y {args.colidx_y-1}",
@@ -510,6 +520,7 @@ def add_pixel_decode_target_per_sample(mm, args, ficture2bin, ficture2report, mo
         f"--single-molecule" if args.single_molecule else f"--pixel-res {args.decode_pixel_res}",
         f"--output-binary",
         f"--threads {args.threads}",
+        f"--max-ram-gb {args.max_ram_gb}" if args.max_ram_gb > 0 else "",
         f"--seed {args.seed}"
         #f"--output-original"
     ])
@@ -523,7 +534,7 @@ def add_pixel_decode_target_per_sample(mm, args, ficture2bin, ficture2report, mo
 
     cmds = cmd_separator([], f"Performing post-decode tasks, ID {decode_id} for sample {sample}...")
     cmds.append(f"'{args.spatula}' diffexp-model-matrix --tsv1 '{decode_postcount}.gz' --out '{decode_de}' --min-count {args.de_min_ct_per_feature} --max-pval {args.de_max_pval} --min-fc {args.de_min_fold}")
-    cmds.append(f"({args.gzip} -cd '{decode_de}.de.marginal.tsv.gz' | head -1 | sed 's/^Feature/gene/'; {args.gzip} -cd '{decode_de}.de.marginal.tsv.gz' | tail -n +2 | {args.sort} -k 2,2n -k 3,3gr;) > '{decode_de}'")
+    cmds.append(f"({args.gzip} -cd '{decode_de}.de.marginal.tsv.gz' | head -1 | sed 's/^Feature/gene/'; {args.gzip} -cd '{decode_de}.de.marginal.tsv.gz' | tail -n +2 | {sort_cmd(args.sort, args.tmp_dir)} -k 2,2n -k 3,3gr;) > '{decode_de}'")
     cmds.append(f"rm -f '{decode_de}.de.marginal.tsv.gz'")
 
     cmd = " ".join([
@@ -778,6 +789,7 @@ def run_ficture2_multi(_args):
         args.skip_umap = True
     if args.segment_width_10x is not None and not args.segment_10x:
         raise ValueError("--segment-width-10x is only meaningful together with --segment-10x.")
+    args.tile_size = resolve_tile_size(hexagon_widths(args), args.tile_size)
     for flag, path in (("--include-feature-list", args.include_feature_list),
                        ("--exclude-feature-list", args.exclude_feature_list)):
         if path is not None and not os.path.exists(path):
@@ -792,6 +804,9 @@ def run_ficture2_multi(_args):
 
     # input/output/other files
     os.makedirs(args.out_dir, exist_ok=True)
+    if args.tmp_dir is None:
+        args.tmp_dir = os.path.join(args.out_dir, "tmp")
+    os.makedirs(args.tmp_dir, exist_ok=True)
 
     if args.out_json is None:
         args.out_json = os.path.join(args.out_dir, f"ficture.params.json")
@@ -871,7 +886,8 @@ def run_ficture2_multi(_args):
                 input_tsv=f"{model_prefix}.results.tsv.gz",
                 color_map=color_map,
                 out_prefix=model_prefix,
-                subtitle=f"{model_id} - shared"
+                subtitle=f"{model_id} - shared",
+                threads=args.threads
             )
 
         # 3) Sample-specific LDA projection
@@ -896,7 +912,8 @@ def run_ficture2_multi(_args):
                                 input_tsv=f"{sample_lda_prefix}.results.tsv.gz",
                                 color_map=color_map,
                                 out_prefix=sample_lda_prefix,
-                                subtitle=f"{model_id} - sample specific ({sample})")
+                                subtitle=f"{model_id} - sample specific ({sample})",
+                                threads=args.threads)
         cmds = cmd_separator([], f"Finishing LDA projection for each sample for model {model_id}...")
         cmds.append(f"touch '{model_prefix}_each.done'")
         mm.add_target(f"{model_prefix}_each.done", lda_each_targets, cmds)

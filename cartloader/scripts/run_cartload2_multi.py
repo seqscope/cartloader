@@ -16,13 +16,14 @@ aux_args = {
         "out_molecules_id", "max_join_dist_um", "join_tile_size", "bin_count",
         "preserve_point_density_thres",
         "umap_colname_factor", "umap_colname_x", "umap_colname_y", "umap_min_zoom", "umap_max_zoom",
-        "sge_scale", "use_pmpoint", "tile_format_pmpoint",
+        "sge_scale", "pmtiles_pmpoint", "pmtiles_tippecanoe", "tile_format", "tile_format_pmpoint", "pmtiles_ficture2",
+        "bin_pmtiles_from_joined",
         "skip_umap", "skip_raster",
         "keep_intermediate_files",
         "transparent_below", "transparent_above",
     ],
     "env": ["gzip", "pmtiles", "gdal_translate", "gdaladdo", "tippecanoe", "spatula", "pmpoint", "ficture2"],
-    "run": ["restart", "threads", "log", "log_suffix", "n_jobs"],
+    "run": ["restart", "threads", "max_ram_gb", "log", "log_suffix", "n_jobs"],
 }
 
 
@@ -38,6 +39,7 @@ def parse_arguments(_args):
     run_params.add_argument('--makefn', type=str, default="run_cartload2_multi.mk", help='Name of the generated Makefile')
     run_params.add_argument('-j', '--n-jobs', type=int, default=1, help='Parallel jobs, applied to both samples (outer) and each per-sample run_cartload2 (inner, e.g. parallel bins in run_tsv2pmtiles); lower it if this oversubscribes (default: 1)')
     run_params.add_argument('--threads', type=int, default=None, help='Threads per job (forwarded to run_cartload2)')
+    run_params.add_argument('--max-ram-gb', type=float, default=None, help='Best-effort RAM target (decimal GB) for each punkst tile-op job (forwarded to run_cartload2). Not a hard limit; with -j N several tile-op jobs may run at once. Unset or 0 leaves tile-op without a target')
     run_params.add_argument('--log', action='store_true', default=False, help='Write logs to a file under the output directory')
     run_params.add_argument('--log-suffix', type=str, default=None, help='Suffix for the log filename')
 
@@ -62,8 +64,12 @@ def parse_arguments(_args):
     aux_params.add_argument('--bin-count', type=int, help='Number of bins when splitting input molecules')
     aux_params.add_argument('--preserve-point-density-thres', type=int, help='Tippecanoe point-density preservation threshold')
     aux_params.add_argument('--sge-scale', type=int, help='Scale factor from input coordinates to output pixels')
-    aux_params.add_argument('--use-pmpoint', action='store_true', default=False, help='Use pmpoint/MLT instead of tippecanoe for point PMTiles')
-    aux_params.add_argument('--tile-format-pmpoint', choices=['MLT', 'MVT'], help='Tile format when --use-pmpoint is enabled')
+    aux_params.add_argument('--pmtiles-pmpoint', action='store_true', default=False, help='Use pmpoint/MLT instead of tippecanoe for point PMTiles')
+    aux_params.add_argument('--pmtiles-tippecanoe', action='store_true', default=False, help='Use tippecanoe for point PMTiles (the run_cartload2 default)')
+    aux_params.add_argument('--pmtiles-ficture2', action='store_true', default=False, help='Build the molecule, hexagon and cell-boundary PMTiles with punkst (FICTURE2) alone (forwarded to run_cartload2)')
+    aux_params.add_argument('--bin-pmtiles-from-joined', action='store_true', default=False, help='Legacy: build the per-bin molecule PMTiles from the factor-joined molecules, so they also carry the factor columns (default: from the tiled transcripts; forwarded to run_cartload2)')
+    aux_params.add_argument('--tile-format', choices=['MVT', 'MLT'], help='Tile format of the molecule (point) PMTiles with --pmtiles-pmpoint or --pmtiles-ficture2 (run_cartload2 default: MVT)')
+    aux_params.add_argument('--tile-format-pmpoint', choices=['MLT', 'MVT'], help='Deprecated alias of --tile-format')
     aux_params.add_argument('--umap-colname-factor', type=str, help='UMAP dominant-factor column name')
     aux_params.add_argument('--umap-colname-x', type=str, help='UMAP X column name')
     aux_params.add_argument('--umap-colname-y', type=str, help='UMAP Y column name')

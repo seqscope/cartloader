@@ -1,4 +1,4 @@
-import os
+import os, math
 from cartloader.utils.utils import flexopen, cmd_separator, factor_id_to_name
 
 repo_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -6,6 +6,82 @@ repo_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 create_umap_rscript = f"{repo_dir}/cartloader/r/create_umap.r"
 draw_umap_rscript = f"{repo_dir}/cartloader/r/draw_umap.r"
 draw_umap_single_rscript = f"{repo_dir}/cartloader/r/draw_umap_single.r"
+
+# Tile size (um) for punkst multisample-prepare when none is given. Kept whenever it is
+# large enough, so existing outputs are not re-tiled.
+DEFAULT_TILE_SIZE = 500
+# punkst multisample-prepare rejects a tile smaller than this multiple of the hexagon side
+# length (side = flat-to-flat width / sqrt(3)) unless --force-tile-size is given.
+PUNKST_MIN_TILE_PER_HEX_SIDE = 20
+
+def min_tile_size(widths):
+    """Smallest tile size (um) punkst multisample-prepare accepts for these hexagon widths.
+    Every width is checked: the prepare step for each width re-runs punkst's check with
+    that width alone, so the largest width sets the bound."""
+    ws = [float(w) for w in widths]
+    return PUNKST_MIN_TILE_PER_HEX_SIDE * max(ws) / math.sqrt(3) if ws else 0.0
+
+def resolve_tile_size(widths, tile_size=None):
+    """The tile size (um) to tile with for these hexagon widths.
+
+    Unset: DEFAULT_TILE_SIZE, raised to punkst's minimum (rounded up to a multiple of 100)
+    when a width is too wide for it, e.g. 600 for width 48 and 1200 for width 100. An
+    explicit value below the minimum is rejected here, before anything runs, rather than
+    by punkst partway through the run."""
+    need = min_tile_size(widths)
+    if tile_size is None:
+        return max(DEFAULT_TILE_SIZE, int(math.ceil(need / 100.0)) * 100)
+    if tile_size < need:
+        widest = max(widths, key=float)
+        raise ValueError(f"--tile-size {tile_size} is too small for hexagon width {widest}: punkst "
+                         f"requires at least {PUNKST_MIN_TILE_PER_HEX_SIDE}x the hexagon side length "
+                         f"(width/sqrt(3)), i.e. {need:.0f}. Use --tile-size {int(math.ceil(need / 100.0)) * 100} "
+                         f"or larger, or leave it unset to choose one automatically.")
+    return tile_size
+
+def join_umap_clusters(umap_tsv, clust_tsv, out_tsv, sample_id=None):
+    """Join a supplied joint UMAP embedding to cluster assignments, keeping only the cells
+    that have a cluster (run_ficture2_multi_cells --umap-tsv).
+
+    ``umap_tsv`` is tab-delimited with the columns sample_id, cell_id, UMAP1, UMAP2.
+    Without ``sample_id``, ``clust_tsv`` is the joint cluster file (sample_id, cell_id,
+    topK) and the output keeps sample_id, cell_id, UMAP1, UMAP2, topK. With ``sample_id``,
+    ``clust_tsv`` is that sample's cluster file (cell_id, topK) and only the UMAP rows
+    whose sample_id equals it exactly are used: cell_id, UMAP1, UMAP2, topK. Cluster
+    values that are not integers (e.g. NA) count as no cluster.
+    """
+    key2clust = {}
+    with flexopen(clust_tsv, "rt") as rf:
+        nkeys = len(rf.readline().rstrip("\r\n").split("\t")) - 1
+        for line in rf:
+            toks = line.rstrip("\r\n").split("\t")
+            if len(toks) > nkeys and toks[nkeys].lstrip("-").isdigit():
+                key2clust[tuple(toks[:nkeys])] = toks[nkeys]
+    n = 0
+    with flexopen(umap_tsv, "rt") as rf, flexopen(out_tsv, "wt") as wf:
+        col2idx = {c: i for i, c in enumerate(rf.readline().rstrip("\r\n").split("\t"))}
+        i_s, i_c, i_x, i_y = (col2idx[c] for c in ("sample_id", "cell_id", "UMAP1", "UMAP2"))
+        out_cols = ([] if sample_id is not None else ["sample_id"]) + ["cell_id", "UMAP1", "UMAP2", "topK"]
+        wf.write("\t".join(out_cols) + "\n")
+        for line in rf:
+            toks = line.rstrip("\r\n").split("\t")
+            if sample_id is not None:
+                if toks[i_s] != sample_id:
+                    continue
+                ids = [toks[i_c]]
+            else:
+                ids = [toks[i_s], toks[i_c]]
+            clust = key2clust.get(tuple(ids))
+            if clust is None:
+                continue
+            wf.write("\t".join(ids + [toks[i_x], toks[i_y], clust]) + "\n")
+            n += 1
+    if n == 0:
+        raise ValueError(f"No row of {umap_tsv} matches a clustered cell of {clust_tsv}"
+                         + (f" for sample {sample_id}" if sample_id is not None else "")
+                         + "; check that the sample and cell ids agree.")
+    return n
+
 
 def _parse_int_csv(value):
     return [int(x) for x in value.split(",")] if value else []
@@ -120,9 +196,14 @@ def add_umap_targets(
     input_tsv,
     color_map,
     out_prefix,
-    subtitle
+    subtitle,
+    threads=None
 ):
-    """Add Makefile targets for UMAP generation and visualization for a model."""
+    """Add Makefile targets for UMAP generation and visualization for a model.
+
+    `threads` is forwarded to create_umap.r (--threads); when None the R script's
+    own default applies.
+    """
     umap_tsv = f"{out_prefix}.umap.tsv.gz"
     umap_png = f"{out_prefix}.umap.png"
     umap_single_prob_png = f"{out_prefix}.umap.single.prob.png"
@@ -132,7 +213,7 @@ def add_umap_targets(
         f"Rscript '{create_umap_rscript}'",
         f"--input '{input_tsv}'",
         f"--out-prefix '{out_prefix}'"
-    ])
+    ] + ([f"--threads {threads}"] if threads else []))
     _append_with_tmpdir(cmds, f"{out_prefix}_create_umap", cmd)
     mm.add_target(umap_tsv, [f"{out_prefix}.done", color_map], cmds)
 

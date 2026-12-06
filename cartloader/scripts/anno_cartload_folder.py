@@ -36,6 +36,7 @@ def parse_arguments(_args):
     parser.add_argument('--alias-suffix', type=str, default='-alias-ai.tsv', help='Suffix for alias files (default: -alias-ai.tsv)')
     parser.add_argument('--backup-suffix', type=str, default='.bak', help='Suffix for the catalog backup (default: .bak)')
     parser.add_argument('--yaml-key-skip', type=str, nargs='+', default=['alias', 'alias_ai'], help='Factor keys that mark an existing alias (skip if present)')
+    parser.add_argument('--overwrite', action='store_true', help='Re-annotate factors that already carry the --yaml-key-store key (alias_ai), replacing their alias files. A factor with any other --yaml-key-skip key (a manual `alias`) is still skipped')
     parser.add_argument('--yaml-key-store', type=str, default='alias_ai', help='Factor key under which the alias file is recorded (default: alias_ai)')
     # S3
     parser.add_argument('--profile', type=str, default='default', help='AWS profile for S3 upload (default: cartostore)')
@@ -80,6 +81,8 @@ def deep_cmd(cat_dir, factor_id, factor, alias_path, args, tissue=None, sample_s
         cmd.append(f"--rgb {shlex.quote(os.path.join(cat_dir, factor['rgb']))}")
     if args.model:
         cmd.append(f"--model-name {args.model}")
+    if args.overwrite:  # a redo asks the model again, even when the request matches a saved response
+        cmd.append("--no-reuse")
     if tissue:  # one sample folder: annotate it on its own, even if sample directories sit next to it
         cmd.append(f"--single-sample --tissue {shlex.quote(tissue)}")
     else:
@@ -89,6 +92,12 @@ def deep_cmd(cat_dir, factor_id, factor, alias_path, args, tissue=None, sample_s
         if args.tissue:
             cmd.append(f"--tissue {shlex.quote(args.tissue)}")
     return " ".join(cmd)
+
+
+def skip_keys(args):
+    """Factor keys that mark a factor as already annotated. With --overwrite the AI key
+    (--yaml-key-store) no longer counts, so only the other keys (a manual `alias`) do."""
+    return [k for k in args.yaml_key_skip if not (args.overwrite and k == args.yaml_key_store)]
 
 
 def iter_factors(catalog):
@@ -118,7 +127,7 @@ def annotate_catalog(cat_dir, cat_name, args, reuse_from=None, reuse_missing_ok=
         catalog = yaml.safe_load(f)
 
     for factor_id, factor in iter_factors(catalog):
-        if any(k in factor for k in args.yaml_key_skip):
+        if any(k in factor for k in skip_keys(args)):
             logger.info(f"Factor {factor_id} already annotated; skipping")
             continue
         de = factor.get("de")
@@ -208,7 +217,7 @@ def anno_cartload_folder(_args):
     with open(os.path.join(tmp, args.catalog)) as f:
         catalog = yaml.safe_load(f)
     for factor_id, factor in iter_factors(catalog):
-        if any(k in factor for k in args.yaml_key_skip):
+        if any(k in factor for k in skip_keys(args)):
             continue
         keys = ("de", "model", "post", "rgb") if args.deep else ("de",)
         for rel in dict.fromkeys(factor.get(k) for k in keys if factor.get(k)):
