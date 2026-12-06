@@ -337,12 +337,12 @@ Dict values are **deep-merged** into the profile; other values replace it, excep
 | `samples` | Sample entries (below), added to any `--samples` rows and the single-sample CLI sample. |
 | `exclude_feature_regex`, `include_feature_list`, `exclude_feature_list` | Analysis feature filters (the CLI wins). |
 | `ingest_include_feature_regex`, `ingest_exclude_feature_regex`, `ingest_include_feature_list`, `ingest_exclude_feature_list` | Ingest feature filters (the CLI wins). |
-| `cell_lists` | Run-wide ready-made `--list-*` files, role → path (a `--list-*` flag wins per role). |
+| `cell_lists` | Run-wide ready-made `--list-*` files, role → path (a `--list-*` flag wins per role). A `clusters` list does not apply to an analysis with a `metadata` table. |
 | `ingest` | Ingest settings (below). |
 | `roles` | Per-role auto-detection and column settings (below). |
 | `cartload` | `pmtiles`, `tile_format`, `sge_scale`, `bin_count` (`--bin-count` wins), `bin_pmtiles_from_joined` (`true` builds the gene-bin molecule layers from the factor-joined molecules, as before; default `false`, from the tiled transcripts; `--bin-pmtiles-from-joined` turns it on). `tile_format` is the tile format of the molecule PMTiles, `"MVT"` (default) or `"MLT"` (not with `"tippecanoe"`; `--tile-format` wins). `pmtiles` picks the backend for the molecule (point) PMTiles: `"pmpoint"` (default), `"tippecanoe"`, or `"ficture2"` (molecule, hexagon, and cell-boundary layers built by punkst alone, `run_cartload2 --pmtiles-ficture2`); `--pmtiles-pmpoint` / `--pmtiles-tippecanoe` / `--pmtiles-ficture2` win over it. The older boolean `use_pmpoint` is still accepted (`true` → `"pmpoint"`, `false` → `"tippecanoe"`) when `pmtiles` is not set in the same block. |
 | `resources` | `n_jobs`, `threads` — passed to every command; **wins over** `-j` / `--threads` (`make` itself still runs with the CLI `-j`). `max_ram_gb` — the pixel-decode RAM target passed to `run_ficture2_multi` / `run_ficture2_multi_cells`, and the punkst `tile-op` RAM target passed to `run_cartload2` / `run_cartload2_multi`; `--max-ram-gb` wins over it. |
-| `ficture_defaults` / `cell_defaults` | Defaults merged into every `ficture` / `cell_analyses` entry (per-entry keys win). |
+| `ficture_defaults` / `cell_defaults` | Defaults merged into every `ficture` / `cell_analyses` entry (per-entry keys win). `cell_defaults` cannot carry `metadata`, `metadata_colnames`, `umap` or `umap_colnames`. |
 | `ficture`, `cell_analyses`, `images` | Lists merged by `id` (below). |
 | `segment_10x`, `tile_size`, `tile_buffer`, `min_ct_per_feature_prepare` | As `--segment-10x` / `--segment-width-10x`, `--tile-size`, `--tile-buffer`, `--min-ct-per-feature-prepare`. |
 | `image_defaults` | Fallback image settings; see [Image Modalities](./run_together_images.md#fields). |
@@ -452,6 +452,10 @@ Cell-level decode is **platform-default and automatic**: an analysis runs whenev
 | `extra_flags` | Raw flags appended to this analysis's `run_ficture2_multi_cells` call (e.g. `["--zero-based-clust-id"]`, `["--tsne"]`). |
 | `name` | Display name in the catalogs (below). |
 | `alias` | Companion cluster-label file (below). |
+| `metadata` | A per-cell table of externally assigned cluster labels (TSV or CSV, optionally `.gz`) that replaces the analysis's Leiden clusters; see [Cell labels from a metadata table](#cell-labels-from-a-metadata-table-metadata). |
+| `metadata_colnames` | Column names in `metadata`: `sample`, `cell`, `cluster`, `umap_x`, `umap_y` (defaults `sample_id`, `cell_id`, `cluster`, `umap_1`, `umap_2`). |
+| `umap` | A separate table of UMAP coordinates for the `metadata` cells. |
+| `umap_colnames` | Column names in `umap`: `sample`, `cell`, `x`, `y` (defaults `sample_id`, `cell_id`, `umap_1`, `umap_2`). |
 
 `any_uses` lets an analysis accept **alternative** cell-count sources — e.g. MERSCOPE runs cell analysis from **either** boundaries **or** a `cellxgene` MEX, and a **mixed joint run** (some samples with boundaries, some with a MEX) is resolved per sample and packaged from one call. See the [MERSCOPE page](./platforms/merscope.md) for the source-precedence rules.
 
@@ -481,6 +485,8 @@ cluster	annotation
 ```
 
 Two columns, cluster id then label, with an optional header; tab-, comma- or whitespace-separated (a label may contain spaces unless the file is comma-separated). The ids use **the same numbering as the analysis's cluster files**: 1-based for supplied cluster labels, unless the analysis passes `--zero-based-clust-id` in `extra_flags`, in which case they are 0-based. A Leiden analysis clusters on demand, so its alias ids are 0-based, matching the packaged output. At planning time the file is validated (integer ids at or above the base, no duplicates, non-empty labels) and rewritten to the packaged layout (`index<TAB>alias`, 0-based) as `<out_dir>/tsv/alias.<analysis_id>.tsv`. After packaging it is deployed as `<analysis_id>-alias.tsv` and recorded under the factor's `alias` key in the multi-catalog and every contributing sample's catalog. A factor that carries `alias` is skipped by the AI annotation stage (`--anno` / `--anno-deep`), so curated labels are not overwritten.
+
+If your labels are strings in a per-cell table rather than integer cluster ids, use [`metadata`](#cell-labels-from-a-metadata-table-metadata) instead: it writes the cluster files and the alias for you (and cannot be combined with `alias`).
 
 ### Supplying your own `--list-*` files
 
@@ -516,6 +522,88 @@ A named list is passed **verbatim** (no file is generated for that role) and:
 - does **not** change `multi_import` routing — that path is per-sample by nature, so on a joint Xenium run attach the list to the jointly decoded `cartloader` analysis, and `xeniumranger` keeps its per-sample import.
 
 Cluster ids are read as **1-based** and decremented; for 0-based labels add `"extra_flags": ["--zero-based-clust-id"]`.
+
+A run-wide clusters list (`--list-cluster` or `cell_lists.clusters`) does not apply to an analysis with a [`metadata`](#cell-labels-from-a-metadata-table-metadata) table; the table wins for that analysis. Its other run-wide lists (`xy`, `boundaries`, …) still apply.
+
+### Cell labels from a metadata table (`metadata`)
+
+When the cell labels come from elsewhere — a published annotation, a Seurat or Scanpy object — as one table of cells with **string** labels, name that table in a `cell_analyses` entry instead of preparing cluster files, a list and an alias by hand. `run_together` converts it at planning time, and the analysis decodes, packages and labels the layers with those clusters instead of Leiden clusters. This is set in the JSON config only; there are no CLI flags for it.
+
+```jsonc
+{ "cell_analyses": [
+    { "id": "published", "name": "Published cell types",
+      "metadata": "/work/annot/published.tsv" } ] }
+```
+```
+sample_id	cell_id	cluster	umap_1	umap_2
+sample1	1234567890123450001	T cell	3.12	-1.85
+sample1	1234567890123450002	NA	0.51	2.20
+sample2	1234567890123459876	Macrophage, M2	-4.40	0.97
+...
+```
+
+This adds a factor `published` beside the platform's own `cartloader` analysis. Its clusters are `T cell`, `Macrophage, M2`, …; the second cell has no label and is left out of it; and the table's UMAP columns become the factor's UMAP instead of one computed by `run_ficture2_multi_cells`.
+
+**The table.** TSV or CSV, optionally gzipped: it is tab-delimited if the header line contains a tab, else comma-delimited. Fields may be enclosed in double quotes (standard CSV quoting, which also applies to tab-delimited files, as R's `write.table` writes them). Every column is read as text and stripped of surrounding whitespace, except the UMAP coordinates, which must be numbers. Other columns are ignored. The columns and their default names:
+
+| `metadata_colnames` key | Default column | Required |
+|---|---|---|
+| `sample` | `sample_id` | No, if the decode has a single sample (all rows then belong to it) |
+| `cell` | `cell_id` | Yes |
+| `cluster` | `cluster` | Yes |
+| `umap_x`, `umap_y` | `umap_1`, `umap_2` | No; the embedding is used when both are present |
+
+A partial `metadata_colnames` map overrides only the keys it names; an unknown key is an error:
+
+```jsonc
+{ "id": "published", "metadata": "/work/annot/cells.csv.gz",
+  "metadata_colnames": { "sample": "specimen", "cell": "barcode", "cluster": "celltype",
+                         "umap_x": "UMAP_1", "umap_y": "UMAP_2" } }
+```
+
+A column named explicitly must exist. A **sample column** left at its default and absent from the header means the table has none, which is allowed only when the analysis decodes a single sample. With `--out-root` every sample is decoded on its own, so a table without a sample column would be applied to each of them; give it one. Sample ids are the run's own ids (e.g. `rep1` for a lone `--out-dir` sample without `--id`) and are matched exactly. Cell ids are matched as text to the cell ids of the cell matrix (e.g. the transcript `cell_id` column, or the barcodes of a MEX), so write them as they appear there.
+
+**The UMAP.** Its source is, in order:
+
+1. a separate `umap` table, if given;
+2. else the metadata table, if it has **both** UMAP columns. Naming either `umap_x` or `umap_y` in `metadata_colnames` requires both; with neither named and only one default column present, no UMAP is taken from the table;
+3. else none is supplied, and the UMAP is computed as for any cell analysis, from the LDA results of all cells; the unlabelled ones are then dropped from its tables and tiles (see below).
+
+A separate table follows the same format rules and has its own column map, `umap_colnames` (`sample`, `cell`, `x`, `y`; defaults `sample_id`, `cell_id`, `umap_1`, `umap_2`). It is the way to keep the embedding in a separate file, or to use one whose ids are spelled differently:
+
+```jsonc
+{ "id": "published", "metadata": "/work/annot/labels.tsv",
+  "umap": "/work/annot/umap.csv",
+  "umap_colnames": { "sample": "orig.ident", "cell": "barcode", "x": "UMAP_1", "y": "UMAP_2" } }
+```
+
+A supplied embedding is used as is: `create_umap.r` is not run for this analysis, whatever the number of samples. The joint embedding restricted to the labelled cells is the shared UMAP, and each sample's UMAP is the subset of the **same** embedding with that sample id (not a separate per-sample embedding). UMAP rows without a labelled cell are dropped, and so are rows whose coordinates are empty, `NA` or `NaN`; a labelled cell without a UMAP row has no UMAP point. UMAP coordinates are tiled as given, so if any |x| exceeds 170 or any |y| exceeds 80, the whole embedding is scaled down by one factor (the same for both axes) to fit, with a warning. A labelled cell keeps its UMAP point even when it is not in the cell matrix (for example, a cell below `min_ct_per_unit_cell`), so the UMAP layer can show somewhat more cells than the cell-point layer.
+
+**Cluster numbering.** Labels become integer cluster ids by **abundance** over the table's labelled rows for the samples decoded together: the label with the most cells is `0`, the next `1`, and so on, ties broken by label in ascending (code-point) order. The ids are contiguous from `0`, and they pick the cluster colours, so the most common label gets the first colour of the color map. On a joint run, all samples share one numbering. With `--out-root`, each sample is decoded on its own and numbered over its own rows, so the same label may get a different id (and colour) in different samples.
+
+**Unlabelled cells are dropped.** A cell whose label is empty, `NA` or `NaN` (in any case) has no label, as does a cell of the matrix that is not in the table. Such cells are left out of this analysis entirely: the cell-point layer, the UMAP tables and tiles, and the cell-boundary layer show only labelled cells, and no `NA` cluster appears anywhere. The cluster pseudobulk, DE and heatmap are built from the labelled cells. The one exception is the **pixel-level decode** (the `-pixel-raster` layer and the factor-joined molecules), which assigns every pixel to one of the clusters, including pixels of unlabelled cells and outside cells; it cannot drop them. This applies only to analyses with `metadata`; Leiden analyses and analyses fed by your own `--list-cluster` files keep every cell, with cluster `NA` for a cell that has none.
+
+**Which cells the entry covers.** An entry that sets `metadata` but none of `uses`, `any_uses`, `optional_uses` or `generic_cell` takes those four keys from the platform profile's first cell analysis that is not `multi_import` (usually `cartloader`; `require_all` is not copied). It therefore runs on the same cell counts, cell coordinates and boundaries as that analysis, as a **separate** factor. A platform without such an analysis (Seq-Scope) copies nothing, so declare the roles yourself. Attaching `metadata` to an existing analysis instead (an entry with the same `id`, e.g. `"cartloader"`, merged by `id`) replaces that analysis's Leiden clusters.
+
+**What is generated.** For each output directory, under `<out_dir>/tsv/`:
+
+- `clusters.<id>.<sample>.tsv.gz`: `cell_id<TAB>topK`, 0-based cluster ids, one file per sample;
+- `in_clusters.<id>.tsv`: the list naming them, passed as `--list-cluster`;
+- `alias.<id>.tsv`: `index<TAB>alias`, the label of each id;
+- `umap.<id>.tsv.gz`: `sample_id`, `cell_id`, `UMAP1`, `UMAP2`, only when a UMAP is supplied.
+
+The analysis's `run_ficture2_multi_cells` call gets `--list-cluster <out_dir>/tsv/in_clusters.<id>.tsv --zero-based-clust-id --drop-unclustered-cells`, plus `--umap-tsv <out_dir>/tsv/umap.<id>.tsv.gz` when a UMAP is supplied (`--zero-based-clust-id` appears once even if `extra_flags` also has it). The cell LDA, pseudobulk, DE, heatmap and pixel decode run as for any analysis. The alias is deployed as `<id>-alias.tsv` and recorded in the catalogs exactly like a [user-supplied `alias`](#cell_analyses), so the AI annotation stage leaves this factor alone; set `name` for the layer's display name.
+
+**Errors.** These stop the run before anything executes:
+
+- in the config: `metadata`, `metadata_colnames`, `umap` or `umap_colnames` in `cell_defaults`; `metadata_colnames`, `umap` or `umap_colnames` without `metadata`; `umap_colnames` without `umap`; `metadata` that is not a non-empty path; an entry that combines `metadata` with `alias`, its own `lists.clusters`, or `multi_import` (so it cannot be attached to Xenium's `xeniumranger`); `umap` together with `umap_x` / `umap_y` named in `metadata_colnames` (ambiguous);
+- in the column maps: an unknown key, a value that is not a non-empty string, one column named for two keys;
+- in the files: a missing file, a required or explicitly named column missing from the header, no sample column when the analysis decodes more than one sample;
+- in the rows: a cell listed twice with **different** labels (identical repeats are kept once; the message names an example), a label or cell id containing a tab or line break, a labelled row with an empty cell id, more than 512 distinct labels among the samples decoded together (the color map's size), a sample of the decode with **no** labelled cell, and for a supplied UMAP a non-numeric coordinate, a cell with two different positions, or a sample with no UMAP point for any labelled cell.
+
+Rows for sample ids that are not in the run are ignored, with one warning per table listing those ids. The cell ids are not checked against the data at planning time, since ingest may not have run yet.
+
+**Reruns.** The table is converted again every time `run_together` plans (including `--dry-run`), and each generated file is rewritten only when its content changes. The generated cluster, list and UMAP files are prerequisites of the cells stage, and the alias is a prerequisite of packaging, so after editing the table, rerunning the same command rebuilds this analysis from its clusters onward (UMAP, pseudobulk, DE, heatmap, pixel decode, and its packaged layers) without `--restart`. The cell LDA and the other analyses are not redone. An edit that leaves the converted files unchanged (e.g. to a column that is not read) rebuilds nothing.
 
 ---
 ## See also

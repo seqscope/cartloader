@@ -1,4 +1,4 @@
-import sys, os, argparse, inspect, json, copy, csv, datetime, glob, shlex
+import sys, os, argparse, inspect, json, copy, csv, datetime, glob, gzip, math, shlex
 
 from cartloader.utils.minimake import minimake
 from cartloader.utils.utils import execute_makefile
@@ -73,6 +73,23 @@ def explicit_lists(ca):
     list that should replace the auto-detected per-sample files.
     """
     return ca.get("lists") or {}
+
+
+# An external per-cell table as the cluster source of a cell analysis (`metadata` in a
+# cell_analyses entry), optionally with a UMAP embedding (see cell_metadata_spec).
+# Default column names; `metadata_colnames` / `umap_colnames` override them key by key.
+CELL_METADATA_COLNAMES = {"sample": "sample_id", "cell": "cell_id", "cluster": "cluster",
+                          "umap_x": "umap_1", "umap_y": "umap_2"}
+CELL_UMAP_COLNAMES = {"sample": "sample_id", "cell": "cell_id", "x": "umap_1", "y": "umap_2"}
+CELL_METADATA_KEYS = ("metadata", "metadata_colnames", "umap", "umap_colnames")
+# Keys a metadata-only entry takes over from the platform's own cell analysis.
+CELL_METADATA_INHERITED_KEYS = ("uses", "any_uses", "optional_uses", "generic_cell")
+CELL_METADATA_NO_VALUE = {"", "na", "nan"}   # compared case-insensitively
+# assets/default_color_map.tsv has this many colours; a cluster beyond it gets none.
+CELL_METADATA_MAX_CLUSTERS = 512
+# UMAP coordinates are tiled as longitude/latitude without rescaling, so they have to
+# stay inside what Web Mercator tiles can hold.
+UMAP_MAX_ABS_X, UMAP_MAX_ABS_Y = 170.0, 80.0
 # Recognized top-level keys in a --config JSON. Anything else aborts build_config
 # (unless --allow-unknown-config-keys), since unknown keys are otherwise silently
 # dropped. Nested/per-file overrides (e.g. csv_colnames) live under these, not here.
@@ -475,6 +492,19 @@ def build_config(args):
     if "images" in cfg:
         prof["images"] = merge_images(prof["images"], cfg["images"])
 
+    # A `metadata` table belongs to one analysis; in cell_defaults it would be applied to
+    # every analysis of the run.
+    bad = [k for k in CELL_METADATA_KEYS if k in prof["cell_defaults"]]
+    if bad:
+        sys.exit(f"ERROR: 'cell_defaults' cannot carry {', '.join(bad)}: a per-cell metadata "
+                 f"table is set on a single cell_analyses entry.")
+    # An entry that only names a `metadata` table is a separate factor over the same cells
+    # as the platform's own analysis, so it takes that analysis's input wiring.
+    base_ca = next((ca for ca in _profile_cell_analyses if not ca.get("multi_import")), None)
+    for ca in prof["cell_analyses"]:
+        if ca.get("metadata") and base_ca and not any(k in ca for k in CELL_METADATA_INHERITED_KEYS):
+            ca.update({k: copy.deepcopy(base_ca[k]) for k in CELL_METADATA_INHERITED_KEYS if k in base_ca})
+
     # `role_from` / `alias_from` name outputs of a reformat ingest (ingest.produces keys); a
     # misspelled one would otherwise just make the analysis look like it lacks its input.
     produced = set(prof.get("ingest", {}).get("produces", {}))
@@ -797,8 +827,12 @@ def build_config(args):
                 sys.exit(f"ERROR: cell analysis '{ca.get('id', '?')}' has a name containing "
                          f"unsupported character(s) {' '.join(repr(c) for c in bad)}: {name!r}. "
                          f"Plain text (letters, digits, spaces, -_.,()/:) only.")
+        # Validated before the run-wide lists are merged in, so that only a clusters list
+        # the entry names itself is a conflict; a run-wide one simply does not apply.
+        has_metadata = cell_metadata_spec(ca) is not None
         if run_lists:
-            ca["lists"] = {**run_lists, **explicit_lists(ca)}
+            ca["lists"] = {**{r: p for r, p in run_lists.items()
+                              if not (has_metadata and r == "clusters")}, **explicit_lists(ca)}
         lists = explicit_lists(ca)
         if not isinstance(lists, dict):
             sys.exit(f"ERROR: 'lists' in cell analysis '{ca.get('id', '?')}' must be a map "
@@ -1642,7 +1676,7 @@ def cmd_ficture_analysis(a, in_list, fic_dir, cfg):
     return " ".join(parts)
 
 
-def cmd_cells(ca, list_files, fic_dir, model_path, cfg, fit_width=None):
+def cmd_cells(ca, list_files, fic_dir, model_path, cfg, fit_width=None, meta=None):
     res = cfg["resources"]
     parts = ["cartloader", "run_ficture2_multi_cells", "--all",
              f"--out-prefix {ca['id']}", f"--out-dir {fic_dir}",
@@ -1695,6 +1729,14 @@ def cmd_cells(ca, list_files, fic_dir, model_path, cfg, fit_width=None):
     # genes must survive into the cell pseudobulk and DE (the FICTURE restriction reaches
     # clustering via the projected pixel model instead). See cells_count_filter_flags.
     parts.extend(cells_count_filter_flags(cfg))
+    if meta:
+        # Clusters converted from a `metadata` table (convert_cell_metadata): the ids are
+        # 0-based, and cells without a label are not part of the analysis.
+        if "--zero-based-clust-id" not in (ca.get("extra_flags") or []):
+            parts.append("--zero-based-clust-id")
+        parts.append("--drop-unclustered-cells")
+        if meta.get("umap"):
+            parts.append(f"--umap-tsv {meta['umap']}")
     # Escape hatch for run_ficture2_multi_cells flags this builder does not model. Needed
     # in practice by `lists`-supplied clusters: cluster ids are assumed 1-based and are
     # decremented, so externally assigned 0-based labels need --zero-based-clust-id here.
@@ -1848,6 +1890,8 @@ def plan_images(cfg, s, cart_dir, multi, transcript=None):
             parts = [f"cartloader image_xenium_hne2pmtiles --tif {src} --csv {aln}",
                      f"--out-prefix {os.path.join(cart_dir, iid)}",
                      f"--threads {cfg['resources']['threads']} --remove-intermediate-files"]
+            if cfg["resources"].get("max_ram_gb"):
+                parts.append(f"--max-ram-gb {cfg['resources']['max_ram_gb']}")
             if op.get("morphology_px_json"):
                 # Inlined: make runs each recipe line in its own shell.
                 jpath = os.path.join(s["in_dir"], op["morphology_px_json"])
@@ -1888,7 +1932,7 @@ def plan_images(cfg, s, cart_dir, multi, transcript=None):
                 f"cartloader import_image {conv}{skip_img}--png2pmtiles --georeference "
                 f"--in-img {src} --out-dir {cart_dir} --img-id {iid} "
                 f"--upper-thres-quantile 0.95 --level 0 --colorize {op['color']} "
-                f"--transparent-below 5 {transform}{sf}{hm}{extra}".strip())
+                f"--transparent-below 5 {transform}{sf}{hm}{extra}".strip() + image_limit_flags(cfg))
         cmds.append(catalog_image_line(cfg, catalog, iid, cart_dir))
 
     # Visium HD H&E (rgb via a per-sample path + profile hne settings)
@@ -1951,6 +1995,20 @@ def plan_images(cfg, s, cart_dir, multi, transcript=None):
     return cmds
 
 
+def image_limit_flags(cfg):
+    """Resource caps for the image importers, with a leading space: --threads and
+    --max-ram-gb, which they hand to geotiff2pmtiles as --concurrency and --mem-limit.
+    Uncapped, geotiff2pmtiles uses every core and ~90% of RAM per image, and several
+    images run at once under make -j."""
+    res = cfg.get("resources", {})
+    flags = ""
+    if res.get("threads"):
+        flags += f" --threads {res['threads']}"
+    if res.get("max_ram_gb"):
+        flags += f" --max-ram-gb {res['max_ram_gb']}"
+    return flags
+
+
 def _cmd_rgb_image(cfg, s, iid, src, cart_dir, settings):
     catalog = os.path.join(cart_dir, "catalog.yaml")
     prefix = os.path.join(cart_dir, iid)
@@ -1991,7 +2049,7 @@ def _cmd_rgb_image(cfg, s, iid, src, cart_dir, settings):
     if _truthy(settings.get("georeferenced", idef.get("georeferenced"))):
         cmds.append(f"cartloader image_png2pmtiles --in-img {src} --out-prefix {prefix} "
                     f"--geotif2mbtiles --mbtiles2pmtiles --georeference "
-                    f"--georef-detect gtiff{orient}{rescale}")
+                    f"--georef-detect gtiff{orient}{rescale}{image_limit_flags(cfg)}")
         cmds.append(catalog_image_line(cfg, catalog, iid, cart_dir))
         return cmds
     # Bounds source. An OME-TIFF carries its pixel size in embedded metadata, so the
@@ -2007,7 +2065,7 @@ def _cmd_rgb_image(cfg, s, iid, src, cart_dir, settings):
     if detect:
         cmds.append(f"cartloader image_png2pmtiles --in-img {src} --out-prefix {prefix} "
                     f"--geotif2mbtiles --mbtiles2pmtiles --georeference --georef-detect {detect}"
-                    f"{orient}{rescale}")
+                    f"{orient}{rescale}{image_limit_flags(cfg)}")
         cmds.append(catalog_image_line(cfg, catalog, iid, cart_dir))
         return cmds
     jrel = settings.get("um_per_pixel_json")
@@ -2023,7 +2081,7 @@ def _cmd_rgb_image(cfg, s, iid, src, cart_dir, settings):
         upp = f"--um-per-pixel {settings['um_per_pixel']}"
     plain = "--georef-plain" if settings.get("georef_plain") else ""
     cmds.append(f"cartloader image_png2pmtiles --in-img {src} --out-prefix {prefix} "
-                f"--geotif2mbtiles --mbtiles2pmtiles --georeference {plain} {upp}{orient}{rescale}".strip())
+                f"--geotif2mbtiles --mbtiles2pmtiles --georeference {plain} {upp}{orient}{rescale}".strip() + image_limit_flags(cfg))
     cmds.append(catalog_image_line(cfg, catalog, iid, cart_dir))
     return cmds
 
@@ -2279,9 +2337,16 @@ def add_targets(mm, samples, cfg, args):
             plan_cell_analyses(grp, sge_root, cfg, fic_dir, default_model_id, multi)
         if active_cells and on("cells"):
             cmds = [c["cmd"] for c in active_cells]
-            mm.add_target(cells_flag, [fic_flag], cmds + [f"touch {cells_flag}"])
+            # Files converted from a `metadata` table are inputs of the cells stage: they
+            # are rewritten only when their content changes, so an edited table reruns it.
+            cells_deps = [fic_flag] + [d for c in active_cells for d in c["deps"]]
+            mm.add_target(cells_flag, cells_deps, cmds + [f"touch {cells_flag}"])
 
         cart_prereq = cells_flag if (active_cells and on("cells")) else fic_flag
+        # Likewise for the labels of those clusters, which are deployed while packaging.
+        meta_alias_deps = [c["alias"] for c in active_cells if c["deps"]]
+        cfg.setdefault("_file_prereqs", set()).update(
+            [d for c in active_cells for d in c["deps"]] + meta_alias_deps)
         multi_cart_flag = os.path.join(mkdir, "cartload.done")
         if multi and on("cartload"):
             cmds = [f"mkdir -p {cart_root}",
@@ -2315,7 +2380,8 @@ def add_targets(mm, samples, cfg, args):
                     sample_cart = os.path.join(cart_root, f"{multi_id}-{sid}")
                     cmds += cmd_record_alias(sample_cart, os.path.join(sample_cart, "catalog.yaml"),
                                              cid, alias_path)
-            mm.add_target(multi_cart_flag, [cart_prereq], cmds + [f"touch {multi_cart_flag}"])
+            mm.add_target(multi_cart_flag, [cart_prereq] + meta_alias_deps,
+                          cmds + [f"touch {multi_cart_flag}"])
 
         # --- cartload + images (per sample); collect each sample's post-images flag ---
         sample_ctx = []   # (sample, cart_dir, base_prereq)
@@ -2350,7 +2416,8 @@ def add_targets(mm, samples, cfg, args):
                         if s["id"] in sids:
                             cmds += cmd_record_alias(cart_dir, os.path.join(cart_dir, "catalog.yaml"),
                                                      cid, alias_path)
-                    mm.add_target(cart_flag, [cart_prereq], cmds + [f"touch {cart_flag}"])
+                    mm.add_target(cart_flag, [cart_prereq] + meta_alias_deps,
+                                  cmds + [f"touch {cart_flag}"])
 
             img_prereq = cart_flag if on("cartload") else cart_prereq
             img_flag = os.path.join(mkdir, f"images.{s['id']}.done")
@@ -2558,6 +2625,290 @@ def write_cell_alias(src, dst, one_based, ca_id):
     return dst
 
 
+def _table_header(path, what):
+    """(delimiter, column names) of a TSV/CSV table, optionally gzipped: tab-delimited if
+    the header line contains a tab, else comma-delimited."""
+    opener = gzip.open if path.endswith(".gz") else open
+    try:
+        with opener(path, "rt", encoding="utf-8-sig", newline="") as f:
+            line = f.readline()
+    except (OSError, UnicodeDecodeError) as e:
+        sys.exit(f"ERROR: cannot read {path} ({what}): {e}")
+    if not line.strip():
+        sys.exit(f"ERROR: empty file: {path} ({what})")
+    delim = "\t" if "\t" in line else ","
+    return delim, [c.strip() for c in next(csv.reader([line.rstrip("\r\n")], delimiter=delim))]
+
+
+def cell_metadata_spec(ca):
+    """Validate the `metadata` / `umap` keys of a cell analysis and resolve them into how
+    its tables are read; None for an analysis without `metadata`.
+
+    `metadata` is a per-cell table (TSV or CSV, optionally .gz) whose cluster column gives
+    each cell's label; `metadata_colnames` renames its sample / cell / cluster / umap_x /
+    umap_y columns (CELL_METADATA_COLNAMES are the defaults, a partial map overrides only
+    the keys it names). The UMAP embedding comes from a separate `umap` table when one is
+    given (`umap_colnames`: sample / cell / x / y), else from the metadata table when it
+    has both UMAP columns, else none is supplied and the UMAP is computed as usual. A
+    sample column may be absent from either table (allowed for a single-sample decode;
+    checked at conversion) unless its name was given explicitly.
+
+    Paths are made absolute in place. Returns {path, delim, sample, cell, cluster, umap},
+    where `sample` is a column name or None and `umap` is None or {path, delim, sample,
+    cell, x, y}."""
+    cid = ca.get("id", "?")
+    present = [k for k in CELL_METADATA_KEYS if ca.get(k) is not None]
+    if not present:
+        return None
+    if ca.get("metadata") is not None and (not isinstance(ca["metadata"], str) or not ca["metadata"].strip()):
+        sys.exit(f"ERROR: 'metadata' in cell analysis '{cid}' must be a non-empty file path.")
+    if not ca.get("metadata"):
+        sys.exit(f"ERROR: cell analysis '{cid}' sets {', '.join(present)} without 'metadata', "
+                 f"the per-cell table they belong to.")
+    if ca.get("umap_colnames") is not None and not ca.get("umap"):
+        sys.exit(f"ERROR: cell analysis '{cid}' sets 'umap_colnames' without a separate 'umap' "
+                 f"file. UMAP columns of the metadata table are named in 'metadata_colnames' "
+                 f"(umap_x, umap_y).")
+    own_lists = ca.get("lists")
+    conflicts = [name for name, hit in (
+        ("alias", bool(ca.get("alias"))),
+        ("lists.clusters", isinstance(own_lists, dict) and "clusters" in own_lists),
+        ("multi_import", bool(ca.get("multi_import")))) if hit]
+    if conflicts:
+        sys.exit(f"ERROR: cell analysis '{cid}' combines 'metadata' with {', '.join(conflicts)}. "
+                 f"The metadata table already supplies this analysis's clusters and their "
+                 f"labels, and is decoded jointly; put it on a separate cell_analyses entry.")
+
+    def colnames(key, defaults):
+        given = ca.get(key) or {}
+        if not isinstance(given, dict):
+            sys.exit(f"ERROR: '{key}' in cell analysis '{cid}' must be a map of "
+                     f"{' / '.join(defaults)} -> column name (got {type(given).__name__}).")
+        bad = sorted(k for k in given if k not in defaults)
+        if bad:
+            sys.exit(f"ERROR: unrecognized key(s) in '{key}' of cell analysis '{cid}': "
+                     f"{', '.join(bad)}. Recognized keys: {', '.join(defaults)}.")
+        bad = sorted(k for k, v in given.items() if not isinstance(v, str) or not v)
+        if bad:
+            sys.exit(f"ERROR: '{key}' in cell analysis '{cid}': the column name for "
+                     f"{', '.join(bad)} must be a non-empty string.")
+        return {**defaults, **given}, set(given)
+
+    def table(key):
+        if not isinstance(ca[key], str):
+            sys.exit(f"ERROR: '{key}' in cell analysis '{cid}' must be a file path.")
+        full = os.path.abspath(os.path.expanduser(ca[key]))
+        if not os.path.isfile(full):
+            sys.exit(f"ERROR: file not found: {ca[key]} (cell analysis '{cid}', {key})")
+        ca[key] = full
+        return (full,) + _table_header(full, f"cell analysis '{cid}', {key}")
+
+    def require(path, key, names, hdrs, wanted):
+        missing = [f"{k} '{names[k]}'" for k in wanted if names[k] not in hdrs]
+        if missing:
+            sys.exit(f"ERROR: {path} (cell analysis '{cid}', {key}) has no column for "
+                     f"{', '.join(missing)}. Its columns are: {', '.join(hdrs)}. Name the "
+                     f"right ones in '{key}_colnames'.")
+
+    path, delim, hdrs = table("metadata")
+    names, explicit = colnames("metadata_colnames", CELL_METADATA_COLNAMES)
+    # Naming either UMAP column says the table carries the embedding, so both must exist.
+    umap_named = bool(explicit & {"umap_x", "umap_y"})
+    require(path, "metadata", names, hdrs,
+            ["cell", "cluster"] + (["sample"] if "sample" in explicit else [])
+            + (["umap_x", "umap_y"] if umap_named else []))
+    spec = {"path": path, "delim": delim, "cell": names["cell"], "cluster": names["cluster"],
+            "sample": names["sample"] if names["sample"] in hdrs else None, "umap": None}
+    if ca.get("umap"):
+        named = sorted(explicit & {"umap_x", "umap_y"})
+        if named:
+            sys.exit(f"ERROR: cell analysis '{cid}' names UMAP columns of the metadata table "
+                     f"(metadata_colnames: {', '.join(named)}) and also a separate 'umap' file; "
+                     f"it is ambiguous which embedding to use. Keep one.")
+        upath, udelim, uhdrs = table("umap")
+        unames, uexplicit = colnames("umap_colnames", CELL_UMAP_COLNAMES)
+        require(upath, "umap", unames, uhdrs,
+                ["cell", "x", "y"] + (["sample"] if "sample" in uexplicit else []))
+        spec["umap"] = {"path": upath, "delim": udelim, "cell": unames["cell"],
+                        "x": unames["x"], "y": unames["y"],
+                        "sample": unames["sample"] if unames["sample"] in uhdrs else None}
+    elif names["umap_x"] in hdrs and names["umap_y"] in hdrs:
+        spec["umap"] = {"path": path, "delim": delim, "cell": names["cell"],
+                        "x": names["umap_x"], "y": names["umap_y"], "sample": spec["sample"]}
+    return spec
+
+
+def _write_if_changed(path, text):
+    """Write `text` to `path` (gzip-compressed for a .gz path) unless it already holds
+    exactly that, so the file's timestamp is meaningful to make. Returns `path`."""
+    opener = gzip.open if path.endswith(".gz") else open
+    if os.path.exists(path):
+        try:
+            with opener(path, "rt", encoding="utf-8", newline="") as f:
+                if f.read() == text:
+                    return path
+        except (OSError, EOFError, UnicodeDecodeError):
+            pass   # unreadable (e.g. a truncated earlier write): rewrite
+    with opener(path, "wt", encoding="utf-8", newline="") as f:
+        f.write(text)
+    return path
+
+
+def _read_cell_table(path, delim, columns, grp_sids, cfg, what):
+    """Read the named columns of a per-cell table as stripped strings, renamed to the
+    keys of `columns` (key -> column name), restricted to the rows of this group's
+    samples. `columns['sample_id']` is None for a table without a sample column, which
+    can only describe a single sample."""
+    import pandas as pd
+    cols = {k: c for k, c in columns.items() if c is not None}
+    if len(set(cols.values())) < len(cols):
+        sys.exit(f"ERROR: {path} ({what}): one column is named for more than one of "
+                 f"{', '.join(cols)}.")
+    wanted = set(cols.values())
+    try:
+        # column names are matched stripped, as _table_header reports them
+        df = pd.read_csv(path, sep=delim, dtype=str, keep_default_na=False, na_filter=False,
+                         usecols=lambda c: c.strip() in wanted, encoding="utf-8-sig")
+        df = df.rename(columns=str.strip).rename(columns={c: k for k, c in cols.items()})[list(cols)]
+    except Exception as e:   # malformed rows, undecodable bytes, a truncated gzip
+        sys.exit(f"ERROR: cannot read {path} ({what}): {e}")
+    for k in cols:
+        df[k] = df[k].str.strip()
+    if "sample_id" not in cols:
+        if len(grp_sids) != 1:
+            sys.exit(f"ERROR: {path} ({what}) has no sample column, which is only possible "
+                     f"when it describes a single sample; this decode has {len(grp_sids)} "
+                     f"({', '.join(grp_sids)}). Its columns are: "
+                     f"{', '.join(_table_header(path, what)[1])}. Add the column, or name it in "
+                     f"the matching *_colnames map.")
+        df.insert(0, "sample_id", grp_sids[0])
+        return df
+    # Sample ids outside the run are reported once per table, not once per --out-root group.
+    unknown = sorted(set(df["sample_id"].unique()) - set(cfg.get("_all_sids", grp_sids)))
+    warned = cfg.setdefault("_cell_table_warned", set())
+    if unknown and path not in warned:
+        warned.add(path)
+        print(f"WARNING: {path} ({what}) has rows for sample id(s) not in this run, which are "
+              f"ignored: {', '.join(u or repr(u) for u in unknown)}", file=sys.stderr)
+    return df[df["sample_id"].isin(grp_sids)]
+
+
+def convert_cell_metadata(cid, spec, grp_sids, cfg, sge_root):
+    """Convert cell analysis `cid`'s `metadata` table (`spec`, from cell_metadata_spec) into the files
+    the cells stage consumes for one out_dir group, all under `sge_root`:
+
+      * clusters.<id>.<sample>.tsv.gz  `cell_id<TAB>topK` per sample, integer 0-based ids;
+      * in_clusters.<id>.tsv           the --list-cluster file naming them;
+      * alias.<id>.tsv                 `index<TAB>alias`, the label of each id;
+      * umap.<id>.tsv.gz               sample_id, cell_id, UMAP1, UMAP2 (if a UMAP is supplied).
+
+    Ids are numbered by abundance over this group's rows, most cells = 0, ties by label,
+    so they are contiguous within the fic dir that decodes them: the pixel decode numbers
+    its factors by column position in the shared pseudobulk, which only matches the ids
+    when none is skipped. An --out-root run therefore numbers each sample on its own.
+
+    A cell whose label is empty, NA or NaN has no label and is left out; so is a UMAP
+    row without a labelled cell. Each file is rewritten only when its content changes.
+    Returns {alias, umap (path or None), deps (every file written but the alias)}."""
+    path, umap = spec["path"], spec["umap"]
+    what = f"cell analysis '{cid}', metadata"
+    in_table = umap is not None and umap["path"] == path   # embedding in the same table
+    df = _read_cell_table(path, spec["delim"], {
+        "sample_id": spec["sample"], "cell_id": spec["cell"], "label": spec["cluster"],
+        **({"x": umap["x"], "y": umap["y"]} if in_table else {})}, grp_sids, cfg, what)
+
+    lab = df[~df["label"].str.lower().isin(CELL_METADATA_NO_VALUE)]
+    for col, kind in (("label", "cluster label"), ("cell_id", "cell id")):
+        bad = lab[lab[col].str.contains(r"[\t\r\n]", regex=True) | (lab[col] == "")]
+        if len(bad):
+            r = bad.iloc[0]
+            sys.exit(f"ERROR: {path} ({what}): {kind} {r[col]!r} (sample {r['sample_id']}, "
+                     f"cell {r['cell_id']!r}) is empty or contains a tab or line break.")
+    lab = lab.drop_duplicates(["sample_id", "cell_id", "label"])
+    dup = lab[lab.duplicated(["sample_id", "cell_id"], keep=False)]
+    if len(dup):
+        r = dup.iloc[0]
+        labels = dup[(dup["sample_id"] == r["sample_id"]) & (dup["cell_id"] == r["cell_id"])]["label"]
+        sys.exit(f"ERROR: {path} ({what}): cell {r['cell_id']!r} of sample {r['sample_id']} is "
+                 f"listed with conflicting cluster labels ({', '.join(map(repr, labels))}); "
+                 f"{dup.drop_duplicates(['sample_id', 'cell_id']).shape[0]} cell(s) are affected.")
+    labelled = set(lab["sample_id"].unique())
+    missing = [sid for sid in grp_sids if sid not in labelled]
+    if missing:
+        sys.exit(f"ERROR: {path} ({what}) has no labelled cell for sample(s) "
+                 f"{', '.join(missing)}. Every sample decoded together needs labels: sample ids "
+                 f"must equal the run's ({', '.join(grp_sids)}), and an empty, NA or NaN label "
+                 f"does not count.")
+    counts = lab["label"].value_counts()
+    order = sorted(counts.index, key=lambda label: (-counts[label], label))
+    if len(order) > CELL_METADATA_MAX_CLUSTERS:
+        sys.exit(f"ERROR: {path} ({what}) has {len(order)} distinct cluster labels for "
+                 f"sample(s) {', '.join(grp_sids)}; at most {CELL_METADATA_MAX_CLUSTERS} can be "
+                 f"given a colour.")
+    lab = lab.assign(topK=lab["label"].map({label: i for i, label in enumerate(order)}))
+
+    list_lines, deps = [], []
+    for sid in grp_sids:
+        sub = lab.loc[lab["sample_id"] == sid, ["cell_id", "topK"]]
+        f = _write_if_changed(os.path.join(sge_root, f"clusters.{cid}.{sid}.tsv.gz"),
+                              sub.to_csv(sep="\t", index=False, lineterminator="\n"))
+        list_lines.append(f"{sid}\t{f}\n")
+        deps.append(f)
+    deps.append(_write_if_changed(os.path.join(sge_root, f"in_clusters.{cid}.tsv"), "".join(list_lines)))
+    alias = _write_if_changed(os.path.join(sge_root, f"alias.{cid}.tsv"),
+                              "index\talias\n" + "".join(f"{i}\t{label}\n" for i, label in enumerate(order)))
+
+    umap_path = None
+    if umap is not None:
+        uwhat = what if in_table else f"cell analysis '{cid}', umap"
+        udf = df[["sample_id", "cell_id", "x", "y"]] if in_table else _read_cell_table(
+            umap["path"], umap["delim"],
+            {"sample_id": umap["sample"], "cell_id": umap["cell"], "x": umap["x"], "y": umap["y"]},
+            grp_sids, cfg, uwhat)
+        umap_path = _write_if_changed(os.path.join(sge_root, f"umap.{cid}.tsv.gz"),
+                                      _canonical_umap(udf, lab, grp_sids, umap["path"], uwhat))
+        deps.append(umap_path)
+    return {"alias": alias, "umap": umap_path, "deps": deps}
+
+
+def _canonical_umap(udf, lab, grp_sids, path, what):
+    """The supplied embedding (sample_id, cell_id, x, y as strings) restricted to the
+    labelled cells of `lab`, as the text of the joint table run_ficture2_multi_cells
+    --umap-tsv reads. A cell with empty/NA coordinates has no UMAP point."""
+    import numpy as np
+    import pandas as pd
+    no_value = udf["x"].str.lower().isin(CELL_METADATA_NO_VALUE) | udf["y"].str.lower().isin(CELL_METADATA_NO_VALUE)
+    udf = udf[~no_value].merge(lab[["sample_id", "cell_id"]], on=["sample_id", "cell_id"])
+    xy = udf[["x", "y"]].apply(pd.to_numeric, errors="coerce")
+    bad = ~np.isfinite(xy.to_numpy(dtype=float)).all(axis=1)
+    if bad.any():
+        r = udf[bad].iloc[0]
+        sys.exit(f"ERROR: {path} ({what}): non-numeric UMAP coordinates ({r['x']!r}, {r['y']!r}) "
+                 f"for cell {r['cell_id']!r} of sample {r['sample_id']}.")
+    udf = udf.assign(UMAP1=xy["x"], UMAP2=xy["y"]).drop(columns=["x", "y"]).drop_duplicates()
+    dup = udf[udf.duplicated(["sample_id", "cell_id"], keep=False)]
+    if len(dup):
+        r = dup.iloc[0]
+        sys.exit(f"ERROR: {path} ({what}): cell {r['cell_id']!r} of sample {r['sample_id']} has "
+                 f"more than one UMAP position.")
+    # Each sample's UMAP is its own rows of this table, and packaging cannot tile none.
+    have = set(udf["sample_id"].unique())
+    missing = [sid for sid in grp_sids if sid not in have]
+    if missing:
+        sys.exit(f"ERROR: {path} ({what}) has no UMAP coordinates for any labelled cell of "
+                 f"sample(s) {', '.join(missing)}; check that its sample and cell ids match "
+                 f"the metadata table's.")
+    max_x, max_y = udf["UMAP1"].abs().max(), udf["UMAP2"].abs().max()
+    if max_x > UMAP_MAX_ABS_X or max_y > UMAP_MAX_ABS_Y:
+        scale = min(UMAP_MAX_ABS_X / max_x if max_x > 0 else math.inf,
+                    UMAP_MAX_ABS_Y / max_y if max_y > 0 else math.inf)
+        print(f"WARNING: {path} ({what}): UMAP coordinates reach |x| = {max_x:g}, |y| = {max_y:g}, "
+              f"beyond what the UMAP tiles can hold (|x| <= {UMAP_MAX_ABS_X:g}, |y| <= "
+              f"{UMAP_MAX_ABS_Y:g}); the whole embedding is scaled by {scale:.6g}.", file=sys.stderr)
+        udf = udf.assign(UMAP1=udf["UMAP1"] * scale, UMAP2=udf["UMAP2"] * scale)
+    return udf.to_csv(sep="\t", index=False, lineterminator="\n", float_format="%.8g")
+
+
 def samples_for_analysis(ca, grp):
     """The group's samples as cell analysis `ca` sees them. `role_from` maps a role to a
     named reformat-ingest output (an ingest.produces key outside ROLE_KEYS, e.g. Atera's
@@ -2593,9 +2944,20 @@ def plan_cell_analyses(grp, sge_root, cfg, fic_dir, default_model_id, multi):
     for ca in cfg.get("cell_analyses", []):
         if multi and ca.get("multi_import"):
             continue
+        meta = None
+        meta_spec = cell_metadata_spec(ca)
+        if meta_spec:
+            # The clusters list converted from the table is this analysis's explicit
+            # list: it satisfies a `clusters` requirement and replaces any other source.
+            ca = {**ca, "lists": {**explicit_lists(ca),
+                                  "clusters": os.path.join(sge_root, f"in_clusters.{ca['id']}.tsv")}}
         contributing, list_roles = _resolve_cell_inputs(ca, samples_for_analysis(ca, grp), cfg)
         if contributing is None:
             continue
+        if meta_spec:
+            # Every sample of the group, not only the contributing ones:
+            # run_ficture2_multi_cells decodes all samples of the fic dir.
+            meta = convert_cell_metadata(ca["id"], meta_spec, [s["id"] for s in grp], cfg, sge_root)
         bnd = cfg.get("roles", {}).get("boundaries", {})
         explicit = explicit_lists(ca)
         list_files = {}
@@ -2628,7 +2990,9 @@ def plan_cell_analyses(grp, sge_root, cfg, fic_dir, default_model_id, multi):
         fit_width = next((m["width"] for m in resolved_models(cfg["ficture"])[0]
                           if m["model_id"] == model_id), None)
         alias = None
-        if ca.get("alias"):
+        if meta:
+            alias = meta["alias"]
+        elif ca.get("alias"):
             # 1-based exactly when the analysis decodes supplied cluster labels (a `lists`
             # override or the samples' clusters role) without --zero-based-clust-id.
             one_based = ("clusters" in list_files
@@ -2649,7 +3013,8 @@ def plan_cell_analyses(grp, sge_root, cfg, fic_dir, default_model_id, multi):
                       file=sys.stderr)
         active.append({"id": ca["id"], "sids": [s["id"] for s in contributing],
                        "name": ca.get("name"), "alias": alias,
-                       "cmd": cmd_cells(ca, list_files, fic_dir, model_path, cfg, fit_width)})
+                       "deps": meta["deps"] if meta else [],
+                       "cmd": cmd_cells(ca, list_files, fic_dir, model_path, cfg, fit_width, meta)})
     return active
 
 
@@ -3018,8 +3383,9 @@ def run_together(_args):
     if not mm.targets:
         sys.exit("ERROR: no targets generated. Check --only/--skip and your configuration.")
 
-    # Prune prereqs to emitted flags so excluded upstream stages don't break make.
-    valid = set(mm.targets.keys())
+    # Prune prereqs to emitted flags so excluded upstream stages don't break make. Input
+    # files written at planning time (cfg["_file_prereqs"]) are not targets but exist.
+    valid = set(mm.targets.keys()) | cfg.get("_file_prereqs", set())
     for tgt, (srcs, cmds) in mm.targets.items():
         mm.targets[tgt] = ([s for s in srcs if s in valid], cmds)
 

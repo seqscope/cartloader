@@ -330,6 +330,8 @@ def run_cartload2(_args):
             cell_xy_f = cell_param.get("cell_xy_path", None)
             cell_boundaries_f = cell_param.get("cell_boundaries_path", None)
             cell_clust_f = cell_param.get("cluster_path", None)
+            # set by run_ficture2_multi_cells --drop-unclustered-cells
+            cell_drop_unclustered = bool(cell_param.get("drop_unclustered_cells", False))
             model_manifolds = cell_param.get("manifolds", {})
             out_id = model_id.replace("_", "-")
             out_prefix = f"{args.out_dir}/{out_id}"
@@ -391,7 +393,7 @@ def run_cartload2(_args):
             if not args.skip_umap and "shared" in model_manifolds:
                 if "analysis_type" in cell_param and cell_param["analysis_type"] == "multi-sample":
                     shared_manifold = model_manifolds["shared"]
-                    if "umap" in sample_manifold:
+                    if "umap" in shared_manifold:
                         cmds = cmd_separator([], f"Converting shared UMAP for {model_id} into PMTiles and copying relevant files..")
                         umap_tsv = shared_manifold["umap"]["tsv"]
                         umap_png = shared_manifold["umap"]["png"]
@@ -489,7 +491,7 @@ def run_cartload2(_args):
                     cmds.append(f"mkdir -p {shlex.quote(args.tmp_dir)}")
                     cmds.append(
                         "python3 -c \"from cartloader.utils.cartload_helper import prepare_punkst_boundaries; "
-                        f"prepare_punkst_boundaries('{cell_boundaries_f}', '{cell_clust_f}', '{bnd_geom}', '{bnd_props}')\""
+                        f"prepare_punkst_boundaries('{cell_boundaries_f}', '{cell_clust_f}', '{bnd_geom}', '{bnd_props}'{', drop_missing=True' if cell_drop_unclustered else ''})\""
                     )
                     cmds.append(" ".join([
                         shlex.quote(ficture2bin), "poly2pmtiles-generic",
@@ -524,7 +526,7 @@ def run_cartload2(_args):
                         "cartloader", "run_boundaries2pmtiles",
                         "--in-csv", cell_boundaries_f,
                         "--in-format 10x_xenium",
-                        "--in-clust", cell_clust_f,
+                        "--in-clust", cell_clust_f + (" --drop-unclustered" if cell_drop_unclustered else ""),
                         "--out-prefix", f"{out_prefix}-boundaries",
                         "--threads", str(args.threads),
                         "--max-tile-bytes", str(args.max_polygon_tile_bytes),

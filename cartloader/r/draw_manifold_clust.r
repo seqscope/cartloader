@@ -30,6 +30,8 @@ parser$add_argument("--out",             type = "character",   required = TRUE,
                     help = "Output file name")
 parser$add_argument("--out-tsv",             type = "character", 
                     help = "Output joined TSV file name")
+parser$add_argument("--drop-missing",       action = "store_true", default = FALSE,
+                    help = "Drop the rows that have no cluster (after the join) from the plot and from --out-tsv, instead of keeping them as NA")
 parser$add_argument("--subtitle",               type = "character",   default = NULL,
                     help = "Optional identifier used as the subtitle for the generated plot")
 
@@ -73,7 +75,20 @@ if (!file.exists(args$tsv_clust)) {
 
 log_message("Rendering UMAP plot")
 log_message(sprintf("Reading Input: %s", args$tsv_manifold))
-df_manifold <- fread(args$tsv_manifold, sep = "\t", header = TRUE)
+## With --drop-missing the cluster file may cover only part of the cells, so the type
+## fread infers for an id column can differ between the two files (and numeric-looking
+## ids would lose leading zeros); the id columns are then read as text.
+read_tsv <- function(path) {
+  if (isTRUE(args$drop_missing)) {
+    hdrs <- sub("^#", "", names(fread(path, sep = "\t", header = TRUE, nrows = 0)))
+    id_idx <- which(hdrs %in% args$tsv_colname_ids)
+    if (length(id_idx) > 0) {
+      return(fread(path, sep = "\t", header = TRUE, colClasses = list(character = id_idx)))
+    }
+  }
+  fread(path, sep = "\t", header = TRUE)
+}
+df_manifold <- read_tsv(args$tsv_manifold)
 ## remove the leading '#' in the first column name if exists
 setnames(df_manifold, 1, sub("^#", "", names(df_manifold)[1]))
 
@@ -83,12 +98,22 @@ if ( args$tsv_manifold == args$tsv_clust ) {
   plot_dt <- df_manifold
 } else {
   log_message(sprintf("Reading Input: %s", args$tsv_clust))
-  df_clust <- fread(args$tsv_clust, sep = "\t", header = TRUE)
+  df_clust <- read_tsv(args$tsv_clust)
   ## remove the leading '#' in the first column name if exists
   setnames(df_clust, 1, sub("^#", "", names(df_clust)[1]))
 
   log_message("Joining two input files")
   plot_dt <- left_join(df_manifold, df_clust, by = args$tsv_colname_ids)
+}
+
+if (isTRUE(args$drop_missing) && args$tsv_colname_clust %in% names(plot_dt)) {
+  n_before <- nrow(plot_dt)
+  plot_dt <- plot_dt[!is.na(plot_dt[[args$tsv_colname_clust]]), ]
+  log_message(sprintf("--drop-missing: kept %d of %d rows that have a cluster", nrow(plot_dt), n_before))
+  if (nrow(plot_dt) == 0) {
+    stop("No row has a cluster after joining ", args$tsv_manifold, " with ", args$tsv_clust,
+         "; check that the cell ids of the two files agree.")
+  }
 }
 
 if (!is.null(args$out_tsv)) {

@@ -1,6 +1,7 @@
 import sys, os, argparse, inspect, subprocess, json
 
 from cartloader.image import configure_color_mode
+from cartloader.image.stages import geotiff2pmtiles_limit_flags
 from cartloader.utils.utils import scheck_actions, write_dict_to_file, execute_makefile, cmd_separator, scheck_app, create_custom_logger, read_minmax, flexopen
 from cartloader.utils.orient_helper import update_orient
 import tifffile
@@ -32,6 +33,7 @@ def parse_arguments(_args):
 
     key_params = parser.add_argument_group("Key parameters")
     key_params.add_argument('--threads', type=int, default=12, help='Number of threads to use for processing (default: 12)')
+    key_params.add_argument('--max-ram-gb', type=float, default=None, help="Memory cap in GB for the geotiff2pmtiles tile store before it spills to disk, passed as --mem-limit <GB*1024> MB (default: the binary's own default, ~90%% of RAM)")
     key_params.add_argument('--remove-intermediate-files', action='store_true', default=False, help='If set, remove intermediate files (e.g., .mbtiles) after generating the final output.')
     key_params.add_argument('--gdal-only', action='store_true', default=False, help='If set, only run gdal_translate to convert a georeferenced GeoTIFF to PMTileswithout using geotiff2pmtiles')
     
@@ -275,7 +277,7 @@ def image_xenium_hne2pmtiles(_args):
             logger.error("gdalwarp failed with error:\n" + result.stderr)
             raise RuntimeError("gdalwarp command failed.")
         max_zoom_params = f"--max-zoom {args.max_zoom}" if args.max_zoom is not None else ""
-        cmd = f"{args.geotiff2pmtiles} --format {args.tile_format} --min-zoom {args.min_zoom} {max_zoom_params} {args.out_prefix}.warped.tif {args.out_prefix}.pmtiles"
+        cmd = f"{args.geotiff2pmtiles} --format {args.tile_format} --min-zoom {args.min_zoom} {max_zoom_params} {geotiff2pmtiles_limit_flags(args.threads, args.max_ram_gb)}{args.out_prefix}.warped.tif {args.out_prefix}.pmtiles"
         logger.info("Running geotiff2pmtiles command:\n" + cmd)
         result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
         if result.returncode != 0:

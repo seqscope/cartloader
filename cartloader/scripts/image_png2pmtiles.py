@@ -71,6 +71,8 @@ def parse_arguments(_args):
     aux_params.add_argument('--nodata', type=str, default=None,
                             help='Nodata value passed to geotiff2pmtiles (--method geotiff2pmtiles): pixels whose bands all '
                                  'equal it are transparent (e.g. 0 for a black background). Default: auto-detected from the GeoTIFF.')
+    aux_params.add_argument('--threads', type=int, default=None, help="Number of geotiff2pmtiles workers, passed as --concurrency (default: the binary's own default, one per core)")
+    aux_params.add_argument('--max-ram-gb', type=float, default=None, help="Memory cap in GB for the geotiff2pmtiles tile store before it spills to disk, passed as --mem-limit <GB*1024> MB (default: the binary's own default, ~90%% of RAM)")
     aux_params.add_argument('--rescale-range', type=str, default=None,
                             help='Input value range "min,max" for --rescale (required for 16-bit data; e.g. "0,65535").')
 

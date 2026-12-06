@@ -163,6 +163,7 @@ Below are the core arguments you’ll typically set. For all other options, expa
       - `--max-zoom` (int): Maximum zoom level (default: determined by `geotiff2pmtiles`).
       - `--tile-format` (str): `png` or `webp` (default: `png`).
       - `--rescale` (str): `auto`, `linear`, `log`, or `none`; needed for 16-bit images, together with `--rescale-range "min,max"`.
+      - `--threads` (int), `--max-ram-gb` (float): Caps for `geotiff2pmtiles`, passed as `--concurrency <threads>` and `--mem-limit <GB × 1024>` (MB). The memory cap bounds the tile store before it spills to disk, not the whole process. Unset, the binary uses every core and about 90% of RAM.
       - `--resample` (str), `--blocksize` (int): Used only by the GDAL/MBTiles conversion path, which `import_image` does not select (defaults: `cubic`, `512`).
       - `--gdal-only` (flag): Currently not usable; it is forwarded to `image_png2pmtiles`, which does not accept it.
 

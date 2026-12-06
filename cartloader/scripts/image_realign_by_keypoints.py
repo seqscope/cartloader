@@ -3,6 +3,7 @@ import pandas as pd
 import shutil
 from cartloader.utils.utils import flexopen, read_minmax, create_custom_logger
 from cartloader.utils.image_helper import check_north_up
+from cartloader.image.stages import geotiff2pmtiles_limit_flags
 
 # get the path of the cu
 
@@ -21,6 +22,8 @@ def parse_arguments(_args):
     parser.add_argument('--gdal_translate', type=str, default=f"gdal_translate", help='Path to gdal_translate binary')
     parser.add_argument('--gdalwarp', type=str, default=f"gdalwarp", help='Path to gdalwarp binary')
     parser.add_argument('--geotiff2pmtiles', type=str, default=f"{repo_dir}/submodules/geotiff2pmtiles/geotiff2pmtiles", help='Path to geotiff2pmtiles binary (default: geotiff2pmtiles)')
+    parser.add_argument('--threads', type=int, default=None, help="Number of geotiff2pmtiles workers, passed as --concurrency (default: the binary's own default, one per core)")
+    parser.add_argument('--max-ram-gb', type=float, default=None, help="Memory cap in GB for the geotiff2pmtiles tile store before it spills to disk, passed as --mem-limit <GB*1024> MB (default: the binary's own default, ~90%% of RAM)")
     parser.add_argument('--min-zoom', type=int, default=6, help='Minimum zoom level for PMTiles (default: 6)')
     parser.add_argument('--max-zoom', type=int, help='Maximum zoom level for PMTiles (default: auto)')
     parser.add_argument('--tile-format', type=str, default='png', choices=['png', 'webp'], help='Tile format for PMTiles (default: png)')
@@ -98,7 +101,8 @@ def image_realign_by_keypoints(_args):
     logger.info(f"Running geotiff2pmtiles to generate PMTiles")
     cmd = f"{args.geotiff2pmtiles} --format {args.tile_format} --min-zoom {args.min_zoom} "
     if args.max_zoom is not None:
-        cmd += f"--maxzoom {args.max_zoom} "
+        cmd += f"--max-zoom {args.max_zoom} "
+    cmd += geotiff2pmtiles_limit_flags(args.threads, args.max_ram_gb)
     cmd += f"{args.out}.tif {args.out}.pmtiles"
     logger.info(f"running geotiff2pmtiles command for PMTiles generation: {cmd}")
     result = subprocess.run(cmd, shell=True, capture_output=True, text=True)

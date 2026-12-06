@@ -27,12 +27,12 @@
 - **`--sptsv`**: Builds each sample's cell-by-feature matrix (SPTSV) from its cell-count source, applying the [feature filters](#feature-filters), `--min-ct-per-feature-cell-sample` and (for transcript sources) `--min-ct-per-unit-cell`; then merges the samples into `<out-prefix>.sptsv` and randomizes the order.
 - **`--lda`**: Trains an LDA model with `--n-factor` factors on the merged matrix, or projects `--pretrained-model` (plain or `.gz`) onto it; then projects the model onto each sample.
 - **`--leiden`**: Leiden clustering of the joint LDA results (`--leiden-resolution`), split per sample; with `--list-cluster`, existing cluster labels are imported instead. Also draws each sample's clusters in space when cell coordinates are available (see [Cell coordinates](#cell-coordinates)).
-- **`--umap`** / **`--tsne`**: Shared and per-sample manifolds of the LDA results, colored by cluster.
+- **`--umap`** / **`--tsne`**: Shared and per-sample manifolds of the LDA results, colored by cluster. With `--umap-tsv`, the UMAP is taken from that file instead of being computed (see [Supplied clusters and UMAP](#supplied-clusters-and-umap)).
 - **`--pseudobulk`**: Cluster-by-feature pseudobulk matrices (`spatula sptsv2model`), shared and per sample, with a cluster color map.
 - **`--heatmap`**: Differential expression of the LDA model and of the cluster pseudobulk, a cluster factor report, and a factor-by-cluster heatmap, shared and per sample. The cluster DE and factor-info files recorded in the manifests are written by this step.
 - **`--decode`**: Pixel-level decoding of each sample's tiled transcripts using the shared cluster pseudobulk as the model, with a PNG image.
 
-Step dependencies: `--leiden` needs the LDA; `--umap`/`--tsne` need the LDA and clusters; `--pseudobulk` needs the SPTSV and clusters; `--heatmap` needs the LDA, clusters and pseudobulk; `--decode` needs the pseudobulk. Steps completed in an earlier invocation are recognized by their `.done` files. A run without `--sptsv` must pass `--sptsv-prefix`.
+Step dependencies: `--leiden` needs the LDA; `--umap`/`--tsne` need the LDA and clusters; `--pseudobulk` needs the SPTSV and clusters; `--heatmap` needs the LDA, clusters and pseudobulk; `--decode` needs the pseudobulk. Steps completed in an earlier invocation are recognized by their `.done` files. A run without `--sptsv` must pass `--sptsv-prefix`. With `--drop-unclustered-cells`, the clusters step also depends on the `--list-cluster` file and the cluster files it names, and with `--umap-tsv` the UMAP steps depend on that file, so a newer input reruns those steps and everything built on them.
 
 !!! warning "Run the steps together"
     The manifests are rewritten on every invocation and list only the outputs of the steps enabled in that invocation. Use `--all` (plus `--tsne` if wanted), or repeat the earlier step flags when adding a step; completed steps are skipped.
@@ -75,13 +75,32 @@ All list files are tab-delimited, one sample per line.
 | `--list-samples` | `SAMPLE_ID ...` | Only the first column is used; each sample needs `<in-dir>/samples/<SAMPLE_ID>/`. Default: every directory under `<in-dir>/samples/`. |
 | `--mex-list` | `SAMPLE_ID MEX_DIR`, or `SAMPLE_ID BCD FTR MTX` | With a directory, file names come from `--mex-bcd`/`--mex-ftr`/`--mex-mtx`. |
 | `--tsv-list` | `SAMPLE_ID PIXEL_TSV` | The TSV has a header with `X`, `Y`, `gene`, `count`, `cell_id`. A sample in both `--mex-list` and `--tsv-list` uses the MEX. |
-| `--list-cluster` | `SAMPLE_ID CLUSTER_FILE` | Each cluster file has two columns, cell ID and cluster ID (tab, comma or space; the first line is skipped as a header unless its cluster ID is a number). IDs are 1-based unless `--zero-based-clust-id`. Samples not listed get a placeholder file. |
+| `--list-cluster` | `SAMPLE_ID CLUSTER_FILE` | Each cluster file has two columns, cell ID and cluster ID (tab, comma or space; the first line is skipped as a header unless its cluster ID is a number). IDs are 1-based unless `--zero-based-clust-id`. Samples not listed get a placeholder file (an error with `--drop-unclustered-cells`). |
 | `--list-xy` | `SAMPLE_ID XY_FILE` | Cell coordinates in µm; columns named by `--xy-colname-cell-id`/`-x`/`-y` (tab, comma or space). |
 | `--list-boundaries` | `SAMPLE_ID BOUNDARIES_FILE [SCALE_JSON]` | Cell boundary polygons. Recorded in the manifest for packaging, or, with `--boundaries-format geojson`, used to derive cell centroids. |
 
 ### Cell coordinates
 
 The per-sample cluster scatter (`.leiden.xy.*`, the source of the cell-point layer) uses, in order: the sample's `--list-xy` file; centroids derived from its `--list-boundaries` GeoJSON when `--boundaries-format geojson` is set (coordinates divided by the `--boundaries-units-key` value of the optional `SCALE_JSON`, cell IDs formatted with `--boundaries-cell-id-format`); or the cell metadata written by `pixel2sptsv` for transcript-based samples. A MEX sample with none of these has no coordinates, and its scatter is skipped.
+
+### Supplied clusters and UMAP
+
+Two flags let externally assigned labels define the analysis, as `run_together` does for a [`metadata` table](./run_together_inputs.md#cell-labels-from-a-metadata-table-metadata):
+
+- **`--drop-unclustered-cells`** (requires `--list-cluster`) treats the cluster files as the complete cell set of the analysis. A cell that is not in its sample's cluster file is left out of the cell scatter (`.leiden.xy.*`, the cell-point layer) and of the UMAP tables (`.umap.leiden.tsv.gz`), instead of being kept with cluster `NA`. Each sample's manifest gets `"drop_unclustered_cells": true`, which makes `run_cartload2` leave those cells out of the cell-boundary layer too. A sample with no line in `--list-cluster` is an error instead of getting a placeholder `NA` cluster. Cluster ids are numbered over all samples and a sample need not contain every cluster, so each sample's `.cmap.tsv` covers every cluster of the shared pseudobulk (a cluster keeps its colour in every sample), and each sample's factor report reads the colours of its own clusters from `.leiden.pseudobulk.factor.cmap.tsv`. The pseudobulk, DE and heatmap already skip cells without a cluster; the pixel-level decode still assigns every pixel to a cluster.
+- **`--umap-tsv FILE`** supplies the UMAP embedding: a tab-delimited file, optionally gzipped, whose header has `sample_id`, `cell_id`, `UMAP1` and `UMAP2` (checked when the Makefile is written). `create_umap.r` is then not run, for any number of samples. The rows whose cell has a cluster in `<p>.leiden.tsv.gz` form the shared `<p>.umap.leiden.tsv.gz`, and each sample's `.umap.leiden.tsv.gz` holds the rows with exactly that `sample_id` whose cell has a cluster in the sample's `.leiden.tsv.gz`; the PNGs are drawn from those tables, and `.umap.tsv.gz` is not written. File names and manifest keys are the same as for a computed UMAP. Coordinates are used as given, and `run_cartload2` tiles them unscaled, so keep |x| ≤ 170 and |y| ≤ 80 (`run_together` rescales a supplied embedding for you).
+
+```bash
+cartloader run_ficture2_multi_cells \
+    --all \
+    --out-dir /path/to/out/ficture_multi \
+    --out-prefix published \
+    --pretrained-model /path/to/out/ficture_multi/t12_f24.model.tsv \
+    --list-cluster /path/to/in_clusters.published.tsv \
+    --zero-based-clust-id \
+    --drop-unclustered-cells \
+    --umap-tsv /path/to/umap.published.tsv.gz
+```
 
 ---
 ## Feature filters
@@ -129,6 +148,8 @@ The per-sample cluster scatter (`.leiden.xy.*`, the source of the cell-point lay
     **Clusters and coordinates**:
 
     - `--zero-based-clust-id` (flag): Cluster IDs in `--list-cluster` files are already 0-based.
+    - `--drop-unclustered-cells` (flag): Requires `--list-cluster`. Leave cells without a cluster out of the cell scatter, the UMAP tables and (through the manifest) the packaged cell boundaries; see [Supplied clusters and UMAP](#supplied-clusters-and-umap).
+    - `--umap-tsv` (str): A joint UMAP embedding (`sample_id`, `cell_id`, `UMAP1`, `UMAP2`; tab-delimited, optionally gzipped) to use instead of computing one; see [Supplied clusters and UMAP](#supplied-clusters-and-umap).
     - `--xy-colname-cell-id`, `--xy-colname-x`, `--xy-colname-y` (str): Columns of the `--list-xy` files (defaults: `cell_id`, `X`, `Y`).
     - `--boundaries-format` (str): `geojson` to derive centroids from `--list-boundaries` files (default: none, boundaries are pass-through).
     - `--boundaries-cell-id-format` (str): Python format string applied to each GeoJSON cell ID so it matches the clustering barcodes (default: `cellid_{:09d}-1`, the Visium HD convention; `{}` keeps the raw ID).
@@ -173,7 +194,7 @@ With `<p>` = `--out-prefix`. Shared outputs under `--out-dir`:
 - `<p>.sptsv.tsv`, `.json`, `.feature.counts.tsv`, `.randomized.tsv`, `.list.tsv`: Merged cell matrix.
 - `<p>.lda.model.tsv`, `<p>.lda.results.tsv`: The cell LDA model and the cells' factor posteriors.
 - `<p>.leiden.tsv.gz`: Cluster of every cell (`sample_id`, `cell_id`, `topK`).
-- `<p>.umap.tsv.gz`, `<p>.umap.png`, `<p>.umap.leiden.tsv.gz` (and `<p>.tsne.*` with `--tsne`): Shared manifolds.
+- `<p>.umap.tsv.gz`, `<p>.umap.png`, `<p>.umap.leiden.tsv.gz` (and `<p>.tsne.*` with `--tsne`): Shared manifolds (no `<p>.umap.tsv.gz` with `--umap-tsv`).
 - `<p>.leiden.pseudobulk.tsv`, `.cmap.tsv`, `.de.tsv`, `.factor.info.tsv`, `.factor.info.html`: Cluster pseudobulk, colors, DE and report.
 - `<p>.lda.model.de.tsv`, `<p>.heatmap.pdf`, `<p>.heatmap.normfrac.tsv`: Model DE and the factor-by-cluster heatmap.
 - `ficture.multi.<p>.params.json`: Shared manifest — the per-sample manifests (relative paths) and the shared model, cluster pseudobulk/DE/info, heatmap and manifolds of the steps that ran.
@@ -185,10 +206,10 @@ Per sample, in `samples/<sample>/` with prefix `<sample>.<p>`:
 - `.lda.results.tsv`: The sample's factor posteriors.
 - `.leiden.tsv.gz`: Cluster of every cell; `.leiden.xy.tsv.gz` and `.leiden.xy.png` when coordinates are available.
 - `.umap.*` (and `.tsne.*`): Per-sample manifolds.
-- `.leiden.pseudobulk.tsv`, `.cmap.tsv`, `.de.tsv`, `.factor.info.tsv`: Per-sample cluster pseudobulk, colors, DE and report.
+- `.leiden.pseudobulk.tsv`, `.cmap.tsv`, `.de.tsv`, `.factor.info.tsv`: Per-sample cluster pseudobulk, colors, DE and report (with `--drop-unclustered-cells`, also `.factor.cmap.tsv`, the colors of the sample's own clusters used by the report).
 - `.heatmap.pdf`, `.heatmap.normfrac.tsv`: Per-sample heatmap.
 - `.pixel.bin` (with its index) and `.pixel.png`: Pixel-level decode.
-- `ficture.<p>.params.json`: Per-sample manifest, a `cell_params` object passed to `run_cartload2 --in-cell-params` (auto-detected by `run_cartload2_multi`). Its keys follow the steps that ran: `model_path`/`fit_path` (`--lda`), `sptsv_prefix` (`--sptsv`), `cluster_path` and `cell_xy_path` (`--leiden`), `cmap`/`cluster_pseudobulk`/`cluster_de`/`cluster_info` and their `shared_*` versions (`--pseudobulk`), `cluster_model_heatmap_*` (`--heatmap`), `pixel_bin_prefix`/`pixel_png_path`/`pixel_res`/`decode_scale` (`--decode`), `manifolds`, `analysis_type` (multi-sample runs), and `cell_boundaries_path` (pass-through boundaries).
+- `ficture.<p>.params.json`: Per-sample manifest, a `cell_params` object passed to `run_cartload2 --in-cell-params` (auto-detected by `run_cartload2_multi`). Its keys follow the steps that ran: `model_path`/`fit_path` (`--lda`), `sptsv_prefix` (`--sptsv`), `cluster_path` and `cell_xy_path` (`--leiden`), `cmap`/`cluster_pseudobulk`/`cluster_de`/`cluster_info` and their `shared_*` versions (`--pseudobulk`), `cluster_model_heatmap_*` (`--heatmap`), `pixel_bin_prefix`/`pixel_png_path`/`pixel_res`/`decode_scale` (`--decode`), `manifolds`, `analysis_type` (multi-sample runs), `cell_boundaries_path` (pass-through boundaries), and `drop_unclustered_cells` (`--leiden` with `--drop-unclustered-cells`; `run_cartload2` then leaves cells without a cluster out of the boundary layer).
 
 Both manifests are written when the Makefile is generated.
 

@@ -43,7 +43,7 @@ def update_bin_counts_json(in_bin_json, in_features, out_bin_json, strip_comment
     with open(out_bin_json, "w") as f:
         json.dump(records, f)
 
-def prepare_punkst_boundaries(in_csv, in_clust, out_geom, out_props):
+def prepare_punkst_boundaries(in_csv, in_clust, out_geom, out_props, drop_missing=False):
     """Prepare the two inputs `punkst poly2pmtiles-generic` needs for cell boundaries.
 
     ``in_csv`` is the boundary vertex table (header cell_id,vertex_x,vertex_y in the first
@@ -52,7 +52,8 @@ def prepare_punkst_boundaries(in_csv, in_clust, out_geom, out_props):
 
     Writes ``out_geom`` (cell_id,vertex_x,vertex_y with unquoted cell ids) and
     ``out_props`` (TSV: cell_id, topK), one row per boundary cell. A cell without a
-    cluster gets an empty topK, which punkst stores as a missing value.
+    cluster gets an empty topK, which punkst stores as a missing value; with
+    ``drop_missing`` such a cell is left out of both files instead.
     """
     import csv
     from cartloader.utils.utils import flexopen, unquote_str
@@ -88,13 +89,17 @@ def prepare_punkst_boundaries(in_csv, in_clust, out_geom, out_props):
             if len(row) < 3:
                 continue
             cell_id = unquote_str(row[0])
+            clust = bcd2clust.get(cell_id, "")
+            if clust == "NA":
+                clust = ""
+            if drop_missing and clust == "":
+                continue
             wg.write(f"{cell_id},{row[1]},{row[2]}\n")
             if cell_id != current:
                 current = cell_id
                 if cell_id not in seen:
                     seen.add(cell_id)
-                    clust = bcd2clust.get(cell_id, "")
-                    wp.write(f"{cell_id}\t{'' if clust == 'NA' else clust}\n")
+                    wp.write(f"{cell_id}\t{clust}\n")
 
 
 def copy_rgb_tsv(in_rgb, out_rgb, restart=False):

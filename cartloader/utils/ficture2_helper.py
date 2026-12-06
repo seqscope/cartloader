@@ -39,6 +39,50 @@ def resolve_tile_size(widths, tile_size=None):
                          f"or larger, or leave it unset to choose one automatically.")
     return tile_size
 
+def join_umap_clusters(umap_tsv, clust_tsv, out_tsv, sample_id=None):
+    """Join a supplied joint UMAP embedding to cluster assignments, keeping only the cells
+    that have a cluster (run_ficture2_multi_cells --umap-tsv).
+
+    ``umap_tsv`` is tab-delimited with the columns sample_id, cell_id, UMAP1, UMAP2.
+    Without ``sample_id``, ``clust_tsv`` is the joint cluster file (sample_id, cell_id,
+    topK) and the output keeps sample_id, cell_id, UMAP1, UMAP2, topK. With ``sample_id``,
+    ``clust_tsv`` is that sample's cluster file (cell_id, topK) and only the UMAP rows
+    whose sample_id equals it exactly are used: cell_id, UMAP1, UMAP2, topK. Cluster
+    values that are not integers (e.g. NA) count as no cluster.
+    """
+    key2clust = {}
+    with flexopen(clust_tsv, "rt") as rf:
+        nkeys = len(rf.readline().rstrip("\r\n").split("\t")) - 1
+        for line in rf:
+            toks = line.rstrip("\r\n").split("\t")
+            if len(toks) > nkeys and toks[nkeys].lstrip("-").isdigit():
+                key2clust[tuple(toks[:nkeys])] = toks[nkeys]
+    n = 0
+    with flexopen(umap_tsv, "rt") as rf, flexopen(out_tsv, "wt") as wf:
+        col2idx = {c: i for i, c in enumerate(rf.readline().rstrip("\r\n").split("\t"))}
+        i_s, i_c, i_x, i_y = (col2idx[c] for c in ("sample_id", "cell_id", "UMAP1", "UMAP2"))
+        out_cols = ([] if sample_id is not None else ["sample_id"]) + ["cell_id", "UMAP1", "UMAP2", "topK"]
+        wf.write("\t".join(out_cols) + "\n")
+        for line in rf:
+            toks = line.rstrip("\r\n").split("\t")
+            if sample_id is not None:
+                if toks[i_s] != sample_id:
+                    continue
+                ids = [toks[i_c]]
+            else:
+                ids = [toks[i_s], toks[i_c]]
+            clust = key2clust.get(tuple(ids))
+            if clust is None:
+                continue
+            wf.write("\t".join(ids + [toks[i_x], toks[i_y], clust]) + "\n")
+            n += 1
+    if n == 0:
+        raise ValueError(f"No row of {umap_tsv} matches a clustered cell of {clust_tsv}"
+                         + (f" for sample {sample_id}" if sample_id is not None else "")
+                         + "; check that the sample and cell ids agree.")
+    return n
+
+
 def _parse_int_csv(value):
     return [int(x) for x in value.split(",")] if value else []
 
