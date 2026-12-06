@@ -97,7 +97,7 @@ Other images are **not** sample-sheet columns — see [Image Modalities](./run_t
 
 - An explicit column **overrides** auto-detection for that role. The cell values `` (empty), `-`, `.`, and `NA` all mean *unset*.
 - Role columns, `dapi`, and (except on Visium HD) `hne` are resolved against `in_dir` when relative and not found as given; `raw_transcript` is not — give it as an absolute path (or relative to the working directory).
-- Sheet columns are **not validated** on their own: a misspelled column (e.g. `transcripts`) is ignored. The transcript-source check below lists unrecognized columns when it fails. (Config JSON samples are validated strictly; see [Validation](#validation-of-config-keys).)
+- Sheet columns are **reported, not rejected**: a column that is not recognized is ignored, with a `WARNING:` when it looks like a misspelled one (e.g. `transcripts`, `boundary`) and a `NOTE:` otherwise (a sheet's own bookkeeping columns, e.g. `donor`). A role the platform has nothing to read (e.g. `cell_tsv` on `10x_xenium`) is ignored with a `WARNING:` too. (Config JSON samples are validated strictly; see [Validation](#validation-of-config-keys).)
 
 **Parquet inputs.** `raw_transcript`, `xy`, `boundaries` and `clusters` may point at a `.parquet` file (Xenium ships `transcripts.parquet`, `cells.parquet`, `cell_boundaries.parquet` beside the `.csv.gz` files). Their consumers read CSV only, so each is converted to `.csv.gz` under `OUT/tsv/<id>/parquet2csv/` with `cartloader parquet_to_csv_rapid` as the first ingest step — announced with a `NOTE:` at planning time — and every later stage uses the converted file. A failed or empty conversion aborts the run.
 
@@ -350,7 +350,7 @@ Dict values are **deep-merged** into the profile; other values replace it, excep
 | `hne` | Settings for a sample's `hne` image (Visium HD profile: `georef_plain`, `um_per_pixel_json`, `um_per_pixel_key`, `out_id`). |
 | `squares` | Visium HD square-bin imports, a list of `{ "subdir", "bin_size", "suffix" }`. |
 | `cell_import` | Visium HD segmented-cell import, `{ "detect_dir", "suffix" }`. |
-| `publish` | Accepted but not read (publishing is CLI-only). |
+| `publish` | Accepted but not read (publishing is CLI-only); a non-empty block prints a `WARNING:`. |
 
 **Sample entries** accept `id`, `in_dir`, `in_prefix`, `raw_transcript`, the role keys and their aliases (`transcript`/`tsv`, `xy`/`cell_xy`, `boundaries`/`cell_boundary`/`cell_boundaries`, `clusters`, `mex`/`mex_dir` or `mex_bcd`+`mex_ftr`+`mex_mtx`, `cellxgene`/`cell_by_gene`, `cell_tsv`, `gef`, `cellbin_gef`), `dapi`, `hne`, `tissue`, `geojson` (`null` or `"NA"` = no filtering), and `images` — a list of image entries in the [config JSON form](./run_together_images.md#config-json-images) that take precedence over the profile's entries with the same `id`.
 
@@ -386,7 +386,7 @@ A misspelled key would otherwise be merged in and never read, so `--config` is c
 - an unrecognized key in a **sample** entry, or in the closed-schema blocks **`ingest`**, **`cartload`**, **`resources`**, **`image_defaults`**, and `segment_10x`;
 - a sample **role the platform cannot consume** (e.g. `cell_tsv` on `10x_xenium`) — usually a wrong `--platform` or a leftover column.
 
-`--allow-unknown-config-keys` downgrades all of these to "ignore and continue". Open maps (`roles`, `hne`, `image_transform`, `cell_import`, `squares`, `publish`, per-entry list fields), `--platform-json`, and sample-sheet columns are not checked.
+`--allow-unknown-config-keys` downgrades all of these to "ignore and continue". Open maps (`hne`, `image_transform`, `cell_import`, `squares`, per-entry list fields) and `--platform-json` are not checked. An unknown role name or role key under `roles`, and an unrecognized sample-sheet or `--images` column, do not stop the run but are reported with a `WARNING:`.
 
 ### List assembly rule (append-by-default, keyed by `id`)
 

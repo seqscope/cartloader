@@ -191,7 +191,7 @@ Grouped as in `cartloader run_together --help`. A CLI flag wins over the same se
 | `--images` | TSV of image specs, one row per image (attached by its `sample` column). |
 | `--image` | One image as comma-separated `key=value` pairs; repeatable. |
 | `--out-dir` | Output directory (single sample, or a joint run with one shared model). |
-| `--out-root` | Output root; each sample gets `<out-root>/<id>/` and an independent model. |
+| `--out-root` | Output root; each sample gets `<out-root>/<id>/` and an independent model. Mutually exclusive with `--out-dir`. |
 | `--id` | Sample id of the single sample built from the flags above (default `rep1` with `--out-dir`). Ignored for `--samples` / config samples. |
 | `--config` | Config JSON that augments the profile and CLI. |
 | `--platform-json` | JSON deep-merged over the built-in profile named by `--platform` (see [Supported Platforms](./supported_platforms.md#custom-profiles)). |
@@ -218,7 +218,7 @@ They set profile-level values, so they apply to **every** sample in the run.
 | Parameter | Sets |
 |-----------|------|
 | `--colname-transcript-x` / `-y` / `-feature` / `-count` | Raw transcript columns read by `sge_convert` (`ingest.csv_colnames`). Without a count column each row counts as 1. |
-| `--colname-transcript-cell` | A cell-id column already present in the raw transcript: carried to transcript column 5 and used for cell analysis without `tsv-add-cell-id` (`ingest.csv_colname_cell`). |
+| `--colname-transcript-cell` | A cell-id column already present in the raw transcript: carried to transcript column 5 and used for cell analysis without `tsv-add-cell-id` (`ingest.csv_colname_cell`). On MERFISH a `cell_id` column is picked up automatically when every raw transcript has one and no sample supplies boundaries or a cell-by-gene matrix; `none` turns that off. |
 | `--colname-xy-cell` / `-x` / `-y` | Columns of the `xy` file (`roles.xy`); `--colname-xy-cell ''` for an unnamed index column. |
 | `--colname-boundary-cell` / `-x` / `-y` | Columns of the `boundaries` file read by `spatula tsv-add-cell-id` (`roles.boundaries`). |
 
@@ -229,7 +229,7 @@ They set profile-level values, so they apply to **every** sample in the run.
 | `--width` | De-novo hexagon width(s) in µm, comma-separated (overrides the profile's training entry). |
 | `--n-factor` | De-novo factor count(s), comma-separated; widths × factors are all trained. |
 | `--project-models` | Projection only: existing FICTURE dir(s), comma-separated; every model in each `ficture.params.json` is reused. No training. |
-| `--no-ficture` | Tiling only: package transcripts, raster, and images with no factor layers; cell analyses are skipped. Not combinable with `--n-factor` / `--project-models`. |
+| `--no-ficture` | Tiling only: package transcripts, raster, and images with no factor layers; cell analyses are skipped (with a `WARNING:` when `--config` or a `--list-*` flag asks for one). Not combinable with `--n-factor` / `--project-models` or a `ficture` block in `--config`. |
 | `--segment-10x` | Also export the hexagon files as 10x MEX directories (any mode). |
 | `--segment-width-10x` | Widths to export with `--segment-10x` (default: each analysis' own width). |
 | `--tile-size` | punkst tiling size in µm (default: `500`, raised automatically for wide hexagons, e.g. `600` for width 48). |

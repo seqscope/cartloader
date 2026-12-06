@@ -1,4 +1,4 @@
-import sys, os, argparse, inspect, json, copy, csv, datetime, glob, gzip, math, shlex
+import sys, os, argparse, inspect, json, copy, csv, datetime, difflib, glob, gzip, math, shlex, re
 
 from cartloader.utils.minimake import minimake
 from cartloader.utils.utils import execute_makefile
@@ -138,7 +138,7 @@ KNOWN_SUBKEYS = {
     "ingest": frozenset({
         "method", "sge_platform", "units_per_um", "gef_suffix", "feature_file",
         "in_dir_flag", "raw_input_flag", "input_roles", "inputs", "produces",
-        "autodetect", "assign_cell_id", "csv_colname_cell", "csv_colnames",
+        "autodetect", "assign_cell_id", "csv_colname_cell", "csv_colname_cell_auto", "csv_colnames",
         "csv_colnames_others", "cellxgene_blank_prefix", "jitter_xy", "extra_flags",
     }),
     "cartload": frozenset({"pmtiles", "tile_format", "use_pmpoint", "sge_scale", "bin_count",
@@ -151,6 +151,10 @@ KNOWN_SUBKEYS = {
         "swapxy", "rotate", "flip_vertical", "flip_horizontal",
     }),
 }
+# Keys of a `roles` entry (how a role's file is found and read). Unknown ones are only
+# reported, not rejected, since `roles` is otherwise an open block.
+KNOWN_ROLE_SPEC_KEYS = frozenset({"file", "suffix", "colname_cell", "colname_x", "colname_y", "format",
+                                  "cell_id_format", "cell_id_prop", "units_json", "units_key"})
 # Backends that build the molecule (point) PMTiles, selected by `cartload.pmtiles` or the
 # --pmtiles-* CLI flags, mapped to the run_cartload2 / run_cartload2_multi flags that select
 # them. "ficture2" builds every molecule layer with punkst (FICTURE2) alone, and the
@@ -279,10 +283,56 @@ def first_existing(*paths):
     return None
 
 
-def first_glob(in_dir, pattern):
-    """First (sorted) path under in_dir matching `pattern`, or None; a plain path matches itself."""
+def first_glob(in_dir, pattern, advice="Name the image explicitly with --images/--image to choose another."):
+    """First (sorted) path under in_dir matching `pattern`, or None; a plain path matches
+    itself. `advice` ends the warning printed when several files match."""
     matches = sorted(glob.glob(os.path.join(in_dir, pattern)))
+    if len(matches) > 1:
+        print(f"WARNING: '{pattern}' matches {len(matches)} files in {in_dir} "
+              f"({', '.join(os.path.relpath(m, in_dir) for m in matches)}); using the first. "
+              f"{advice}", file=sys.stderr)
     return matches[0] if matches else None
+
+
+# ---------------------------------------------------------------------------
+# Planning messages. Anything the run was given but does not use is reported on stderr
+# (WARNING: / NOTE:), once per cause rather than once per sample or --out-root group.
+# ---------------------------------------------------------------------------
+
+# The messages of one run_together call. Kept at module level rather than in the config
+# dict, so that what build_config queues is still printed when build_config itself stops
+# with an ERROR (run_together flushes on every exit). The `cfg` argument of the helpers
+# is unused and kept for the call sites.
+_SAID = set()
+_SAY_FOR = {}
+
+
+def reset_messages():
+    _SAID.clear()
+    _SAY_FOR.clear()
+
+
+def say_once(cfg, msg):
+    """Print a planning message unless this run already printed the same one."""
+    if msg not in _SAID:
+        _SAID.add(msg)
+        print(msg, file=sys.stderr)
+
+
+def say_for(cfg, head, item, tail=""):
+    """Queue `item` (usually a sample id) under a message that flush_messages prints once,
+    as head + the comma-joined items + tail, so one cause is one line however many samples
+    it affects."""
+    items = _SAY_FOR.setdefault((head, tail), [])
+    if item not in items:
+        items.append(item)
+
+
+def flush_messages(cfg=None):
+    queued = dict(_SAY_FOR)
+    _SAY_FOR.clear()
+    for (head, tail), items in queued.items():
+        say_once(cfg, f"{head}{', '.join(items)}{tail}")
 
 
 SHEET_UNSET = {"", "-", ".", "NA"}
@@ -291,9 +341,17 @@ SHEET_UNSET = {"", "-", ".", "NA"}
 def read_sheet(path):
     """Read a wide sample sheet (TSV). Columns are input roles; the values
     '', '-', '.', 'NA' all mean unset."""
-    rows = []
+    rows, overlong = [], []
     with open(path, newline="") as f:
-        for row in csv.DictReader(f, delimiter="\t"):
+        reader = csv.DictReader(f, delimiter="\t")
+        names = [n.strip() for n in (reader.fieldnames or [])]
+        dup = sorted({n for n in names if n and names.count(n) > 1})
+        if dup:
+            print(f"WARNING: {path}: column(s) {', '.join(dup)} appear more than once in the "
+                  f"header; only the last one of each is read.", file=sys.stderr)
+        for row in reader:
+            if any((v or "").strip() for v in row.get(None) or []):
+                overlong.append(str(reader.line_num))
             clean = {}
             for k, v in row.items():
                 if k is None:
@@ -303,6 +361,10 @@ def read_sheet(path):
                     clean[k.strip()] = v
             if clean:
                 rows.append(clean)
+    if overlong:
+        print(f"WARNING: {path}: line(s) {', '.join(overlong[:10])}{', ...' if len(overlong) > 10 else ''} "
+              f"have more fields than the {len(names)} header columns; the extra values are "
+              f"ignored.", file=sys.stderr)
     return rows
 
 
@@ -400,6 +462,19 @@ def build_config(args):
                  f"(Per-file column overrides like 'csv_colnames' go under 'ingest'.) "
                  f"Pass --allow-unknown-config-keys to ignore unknown keys instead of failing.")
 
+    if cfg.get("publish"):
+        print("WARNING: the 'publish' block of --config is not read; publishing is driven by the "
+              "command line (--anno, --anno-deep, --s3-upload, --collection, ...).", file=sys.stderr)
+    for role, spec in (cfg.get("roles") or {}).items():
+        if role not in ROLE_KEYS:
+            print(f"WARNING: --config 'roles' has an entry for '{role}', which is not a role and is "
+                  f"ignored. Roles: {', '.join(ROLE_KEYS)}.", file=sys.stderr)
+            continue
+        bad = sorted(k for k in (spec if isinstance(spec, dict) else {}) if k not in KNOWN_ROLE_SPEC_KEYS)
+        if bad:
+            print(f"WARNING: --config 'roles.{role}' has key(s) {', '.join(bad)}, which are not read. "
+                  f"Recognized keys: {', '.join(sorted(KNOWN_ROLE_SPEC_KEYS))}.", file=sys.stderr)
+
     # Reject unknown keys one level down, in the same spirit: a misspelled key inside a
     # sample entry or a closed-schema block is deep_merged in and then never read, so it
     # looks applied but silently does nothing.
@@ -446,11 +521,31 @@ def build_config(args):
     # (possibly cleared) prof["cell_analyses"].
     _profile_cell_analyses = list(prof["cell_analyses"])
 
+    # The cell analyses this run's --config names (id -> entry): the ones somebody asked
+    # for, as opposed to the platform profile's own, when reporting one that does not run.
+    user_cas = cfg.get("cell_analyses") or []
+    if isinstance(user_cas, dict):
+        user_cas = user_cas.get("replace", user_cas.get("add", []))
+    user_cas = {ca["id"]: ca for ca in user_cas if isinstance(ca, dict) and "id" in ca}
+    prof["_user_cell_analyses"] = user_cas
+    list_flags = [flag for flag, val in (("--list-cluster", args.list_cluster), ("--list-xy", args.list_xy),
+                                         ("--list-boundaries", args.list_boundaries),
+                                         ("--list-mex", args.list_mex), ("--list-cell-tsv", args.list_cell_tsv))
+                  if val] + (["'cell_lists' of --config"] if cfg.get("cell_lists") else [])
+
     # Layer 1: tier-1 CLI selects the base FICTURE mode
+    cli_train = None
     if args.no_ficture:
         if args.project_models or args.n_factor:
             sys.exit("ERROR: --no-ficture runs no factor analysis, so it cannot be combined "
                      "with --project-models or --n-factor.")
+        if "ficture" in cfg:
+            sys.exit("ERROR: --no-ficture runs no factor analysis, but --config has a 'ficture' "
+                     "block, which asks for one. Drop one of the two.")
+        unused = ([f"cell analysis {', '.join(repr(c) for c in user_cas)} of --config"] if user_cas else []) + list_flags
+        if unused:
+            print(f"WARNING: --no-ficture fits no model, and a cell analysis decodes against one, so "
+                  f"no cell analysis runs: {', '.join(unused)} not used.", file=sys.stderr)
         # Only the tiling step runs. A width is still needed: prepare builds the hexagon
         # files alongside the tiles, so a later full FICTURE run in the same directory
         # resumes from them instead of re-tiling.
@@ -458,6 +553,9 @@ def build_config(args):
         prof["ficture"] = [{"id": "prepare", "mode": "prepare", "width": width}]
         prof["cell_analyses"] = []
     elif args.project_models:
+        if args.n_factor:
+            sys.exit("ERROR: --n-factor sets the factor counts of a de-novo model, but "
+                     "--project-models reuses existing models, each with its own. Drop one of the two.")
         prof["ficture"] = build_projection_analyses(args.project_models, args.width)
     elif args.n_factor or args.width:
         # override the (single) de-novo entry, or create one
@@ -469,6 +567,7 @@ def build_config(args):
             train["width"] = args.width
         if args.n_factor:
             train["n_factor"] = args.n_factor
+        cli_train = train
 
     # Layer 2: tier-2 JSON augments (lists append/override-by-id by default)
     for k in ("exclude_feature_regex", "include_feature_list", "exclude_feature_list",
@@ -487,6 +586,15 @@ def build_config(args):
             prof[k] = deep_merge(prof.get(k), cfg[k]) if isinstance(cfg[k], dict) else cfg[k]
     if "ficture" in cfg:
         prof["ficture"] = merge_id_list(prof["ficture"], cfg["ficture"])
+        # The config is merged over the entry --width / --n-factor were written into.
+        if cli_train is not None:
+            now = next((a for a in prof["ficture"] if a.get("id") == cli_train.get("id")), {})
+            for flag, key, val in (("--width", "width", args.width), ("--n-factor", "n_factor", args.n_factor)):
+                if val and str(now.get(key)) != str(val):
+                    print(f"WARNING: {flag} {val} is not used: the 'ficture' block of --config "
+                          + (f"sets {key} {now[key]} on the same entry ('{now['id']}')." if now.get(key) else
+                             f"replaces the entry ('{cli_train.get('id')}') it applies to.")
+                          + f" Set {key} in the config instead.", file=sys.stderr)
     if "cell_analyses" in cfg:
         prof["cell_analyses"] = merge_id_list(prof["cell_analyses"], cfg["cell_analyses"])
     if "images" in cfg:
@@ -529,11 +637,11 @@ def build_config(args):
     # not the run-mode-mutated set) so a --no-ficture / prepare-only run does not fail on
     # cell roles it merely skips. Checks explicit JSON `samples` keys only (auto-detected
     # roles are not second-guessed). Same --allow-unknown-config-keys escape hatch.
+    cap_cas = (merge_id_list(_profile_cell_analyses, cfg["cell_analyses"])
+               if "cell_analyses" in cfg else _profile_cell_analyses)
+    consumable = _consumable_roles(prof.get("ingest", {}), cap_cas)
+    role_of = {**{r: r for r in ROLE_KEYS}, **ROLE_ALIASES}
     if not args.allow_unknown_config_keys:
-        cap_cas = (merge_id_list(_profile_cell_analyses, cfg["cell_analyses"])
-                   if "cell_analyses" in cfg else _profile_cell_analyses)
-        consumable = _consumable_roles(prof.get("ingest", {}), cap_cas)
-        role_of = {**{r: r for r in ROLE_KEYS}, **ROLE_ALIASES}
         for samp in (cfg.get("samples") or []):
             inert = sorted({role_of[k] for k in samp
                             if k in role_of and role_of[k] not in consumable})
@@ -776,13 +884,25 @@ def build_config(args):
                "feature": args.colname_transcript_feature, "count": args.colname_transcript_count}
     tx_cols = {k: v for k, v in tx_cols.items() if v}
     if tx_cols:
+        tx_flags = [f"--colname-transcript-{k}" for k in tx_cols]
+        if ingest_method in REFORMAT_METHODS:
+            sys.exit(f"ERROR: {', '.join(tx_flags)} cannot be used on platform '{platform}': the "
+                     f"flag names a raw transcript column for sge_convert, and this platform's "
+                     f"ingest ('{ingest_method}') does not go through it. Drop the flag.")
         prof.setdefault("ingest", {}).setdefault("csv_colnames", {}).update(tx_cols)
+        # Like the ingest filters, these do nothing for an already-ingested transcript.
+        prof["_ingest_filters_explicit"] += tx_flags
     # A transcript CSV that already carries a per-molecule cell-id column (rare for
     # MERFISH): naming it here carries the column through ingest to transcript column 5
     # (X, Y, gene, count, cell_id) and turns on cell analysis from that column, so
     # spatula tsv-add-cell-id is not needed. A cellxgene MEX, if also present, still
     # drives the clustering (mex2sptsv). Applies to every sge_convert sample in the run.
-    if args.colname_transcript_cell:
+    if (args.colname_transcript_cell or "").lower() == "none":
+        # opt out of the profile's automatic pick-up (ingest.csv_colname_cell_auto)
+        prof.setdefault("ingest", {}).pop("csv_colname_cell", None)
+        prof["ingest"].pop("csv_colname_cell_auto", None)
+        prof["_tx_cell_none"] = True   # to say so where a cell analysis is skipped for it
+    elif args.colname_transcript_cell:
         prof.setdefault("ingest", {})["csv_colname_cell"] = args.colname_transcript_cell
     # cell-id colnames use `is not None` because "" is meaningful (an unnamed
     # pandas-index first column, e.g. MERFISH cell metadata).
@@ -792,12 +912,35 @@ def build_config(args):
     if args.colname_xy_y: xy_over["colname_y"] = args.colname_xy_y
     if xy_over:
         prof.setdefault("roles", {}).setdefault("xy", {}).update(xy_over)
+    # --colname-cell switches on the generic platform's cell analysis. Elsewhere it does not
+    # select a transcript column; all it still reaches is the cell-id column of the cell xy
+    # file (cmd_cells), and only when the xy role does not name that column itself.
+    if prof["colname_cell"] and not any(ca.get("generic_cell") for ca in cap_cas):
+        cc = prof["colname_cell"]
+        xy_cell = prof.get("roles", {}).get("xy", {}).get("colname_cell")
+        if xy_cell is not None:
+            print(f"WARNING: --colname-cell (config 'colname_cell') {cc} is ignored on platform "
+                  f"'{platform}': it names the transcript's cell-id column for the generic "
+                  f"platform's cell analysis only, and the cell-id column of the cell xy file is "
+                  f"already set here ('{xy_cell}', roles.xy.colname_cell / --colname-xy-cell). To "
+                  f"name the cell-id column of a raw transcript, use --colname-transcript-cell {cc}.",
+                  file=sys.stderr)
+        else:
+            print(f"WARNING: --colname-cell (config 'colname_cell') {cc} does not select a transcript "
+                  f"column on platform '{platform}' (that is the generic platform's cell analysis "
+                  f"only). Here it is used only as the cell-id column of the cell xy file "
+                  f"(--xy-colname-cell-id {cc}) when a cell analysis reads one. If that is what "
+                  f"you mean, say it with --colname-xy-cell {cc}; to name the cell-id column of a "
+                  f"raw transcript, use --colname-transcript-cell {cc}.", file=sys.stderr)
     bnd_over = {}
     if args.colname_boundary_cell is not None: bnd_over["colname_cell"] = args.colname_boundary_cell
     if args.colname_boundary_x: bnd_over["colname_x"] = args.colname_boundary_x
     if args.colname_boundary_y: bnd_over["colname_y"] = args.colname_boundary_y
     if bnd_over:
         prof.setdefault("roles", {}).setdefault("boundaries", {}).update(bnd_over)
+    # role -> the flag family that renamed its columns, to report one no sample has a file for
+    prof["_colname_flags"] = {role: flag for role, flag, over in (
+        ("xy", "--colname-xy-*", xy_over), ("boundaries", "--colname-boundary-*", bnd_over)) if over}
 
     # Apply ficture_defaults / cell_defaults to every analysis (per-entry keys win).
     prof["ficture"] = [deep_merge(prof["ficture_defaults"], a) for a in prof["ficture"]]
@@ -816,6 +959,7 @@ def build_config(args):
     # would otherwise be a --list-* flag that never appears, and a missing file would
     # surface as a make failure deep inside the cells stage. Paths are made absolute here
     # so they do not depend on where make is invoked from.
+    clusters_list_used = False
     for ca in prof["cell_analyses"]:
         # A display `name` is recorded into the catalogs by a generated make recipe, so
         # reject the characters that would break out of its quoting (or be eaten by make)
@@ -830,6 +974,7 @@ def build_config(args):
         # Validated before the run-wide lists are merged in, so that only a clusters list
         # the entry names itself is a conflict; a run-wide one simply does not apply.
         has_metadata = cell_metadata_spec(ca) is not None
+        clusters_list_used |= not has_metadata
         if run_lists:
             ca["lists"] = {**{r: p for r, p in run_lists.items()
                               if not (has_metadata and r == "clusters")}, **explicit_lists(ca)}
@@ -854,12 +999,47 @@ def build_config(args):
                 sys.exit(f"ERROR: file not found: {ca['alias']} (cell analysis "
                          f"'{ca.get('id', '?')}', alias)")
             ca["alias"] = full
+    if list_flags and not args.no_ficture:
+        if not prof["cell_analyses"]:
+            print(f"WARNING: {', '.join(list_flags)} not used: platform '{platform}' has no cell "
+                  f"analysis to take a list (add one under 'cell_analyses' in --config).", file=sys.stderr)
+        elif "clusters" in run_lists and not clusters_list_used:
+            print(f"WARNING: the run-wide clusters list {run_lists['clusters']} (--list-cluster / "
+                  f"cell_lists.clusters) is not used: every cell analysis of this run takes its "
+                  f"clusters from its own 'metadata' table.", file=sys.stderr)
 
-    prof["out_dir"] = args.out_dir or cfg.get("out_dir")
-    prof["out_root"] = args.out_root or cfg.get("out_root")
+    # out_dir (one shared output directory) and out_root (one directory per sample) are
+    # mutually exclusive. The command line wins over --config, as everywhere else, and says
+    # so when that drops the other key of the config.
+    for where, od, orr in (("on the command line (--out-dir / --out-root)", args.out_dir, args.out_root),
+                           ("in --config", cfg.get("out_dir"), cfg.get("out_root"))):
+        if od and orr:
+            sys.exit(f"ERROR: out_dir (one shared output directory: {od}) and out_root (one "
+                     f"directory per sample: {orr}) are mutually exclusive, and both are given "
+                     f"{where}. Keep one.")
+    if args.out_dir or args.out_root:
+        prof["out_dir"], prof["out_root"] = args.out_dir, args.out_root
+        # the config's key of the other kind (the same key is an ordinary override)
+        other = "out_root" if args.out_dir else "out_dir"
+        if cfg.get(other):
+            flag, val = ("--out-dir", args.out_dir) if args.out_dir else ("--out-root", args.out_root)
+            print(f"WARNING: '{other}' of --config ({cfg[other]}) is not used: {flag} {val} on the "
+                  f"command line takes its place"
+                  + (", so the samples share one output directory and one joint model."
+                     if args.out_dir else ", so each sample gets its own output directory and model."),
+                  file=sys.stderr)
+    else:
+        prof["out_dir"], prof["out_root"] = cfg.get("out_dir"), cfg.get("out_root")
     prof.setdefault("resources", {})
-    prof["resources"].setdefault("n_jobs", args.n_jobs)
-    prof["resources"].setdefault("threads", args.threads)
+    for key, flag, val, default in (("n_jobs", "-j/--n-jobs", args.n_jobs, 1),
+                                    ("threads", "--threads", args.threads, 4)):
+        have = prof["resources"].get(key)
+        if have is None:
+            prof["resources"][key] = default if val is None else val
+        elif val is not None and val != have:
+            print(f"WARNING: {flag} {val} does not reach the pipeline's commands: 'resources.{key}' "
+                  f"({have}) of --config / the platform profile takes precedence there. Remove it "
+                  f"from the config to use the flag.", file=sys.stderr)
     # Unlike n_jobs/threads, an explicit --max-ram-gb wins over resources.max_ram_gb.
     if args.max_ram_gb is not None:
         prof["resources"]["max_ram_gb"] = args.max_ram_gb
@@ -874,10 +1054,28 @@ def build_config(args):
     # lives in cmds_stereoseq_ingest (a sample that supplies a pre-converted transcript
     # + cell_tsv skips SAW entirely, and should not need the binary).
     prof["saw"] = args.saw or cfg.get("saw")
+    if prof["saw"] and ingest_method != "stereoseq":
+        print(f"WARNING: --saw (config 'saw') is used by the stereoseq platform only; it is "
+              f"ignored on platform '{platform}'.", file=sys.stderr)
 
     raw_samples = list(cfg.get("samples", []))
     if args.samples:
-        raw_samples += read_sheet(args.samples)
+        sheet_rows = read_sheet(args.samples)
+        raw_samples += sheet_rows
+        # Columns nothing reads. A near-miss of a real column is most likely a typo that
+        # drops an input; anything else is taken for the sheet's own bookkeeping.
+        unknown = sorted({k for row in sheet_rows for k in row} - KNOWN_SAMPLE_KEYS)
+        typos = {k: difflib.get_close_matches(k, sorted(KNOWN_SAMPLE_KEYS), n=1, cutoff=0.75) for k in unknown}
+        if any(typos.values()):
+            print(f"WARNING: sample sheet {args.samples}: column(s) "
+                  + ", ".join(f"'{k}' (did you mean '{m[0]}'?)" for k, m in typos.items() if m)
+                  + f" are not recognized and are ignored. Recognized columns: "
+                  f"{', '.join(sorted(KNOWN_SAMPLE_KEYS))}.", file=sys.stderr)
+        prof["_sheet_unknown_reported"] = set(unknown)
+        if not all(typos.values()):
+            print(f"NOTE: sample sheet {args.samples}: column(s) "
+                  f"{', '.join(k for k, m in typos.items() if not m)} are not read by run_together.",
+                  file=sys.stderr)
     if args.in_transcript and args.raw_transcript:
         sys.exit("ERROR: --in-transcript (a pre-converted transcript that skips ingest) and "
                  "--raw-transcript (a raw CSV that goes through sge_convert) are mutually "
@@ -900,21 +1098,57 @@ def build_config(args):
         if args.in_cellxgene: s["cellxgene"] = args.in_cellxgene
         if args.geojson: s["geojson"] = args.geojson
         raw_samples.append(s)
-    elif args.geojson:
-        sys.exit("ERROR: --geojson applies to the single sample given by --in-dir/--in-prefix/the "
-                 "--in-*/--raw-transcript file flags. For a --samples sheet or a 'samples' config "
-                 "block, give each sample's polygon in its 'geojson' column/key instead.")
+        prof["_cli_sample"] = s
+    else:
+        if args.id:
+            print("WARNING: --id names the single sample given by --in-dir/--in-prefix/the "
+                  "--in-*/--raw-transcript file flags and is ignored here: with --samples or a "
+                  "'samples' config block each sample's id comes from its 'id' column/key.", file=sys.stderr)
+        if args.geojson:
+            sys.exit("ERROR: --geojson applies to the single sample given by --in-dir/--in-prefix/the "
+                     "--in-*/--raw-transcript file flags. For a --samples sheet or a 'samples' config "
+                     "block, give each sample's polygon in its 'geojson' column/key instead.")
     if not raw_samples:
         sys.exit("ERROR: no samples. Use --in-dir, --in-prefix, the "
                  "--in-transcript/--raw-transcript/--in-cell-xy/--in-cell-boundary file flags, "
                  "--samples <sheet>, or a 'samples' config block.")
     prof["_raw_samples"] = raw_samples
 
+    def label(raw):   # the samples themselves are resolved later (resolve_sample)
+        return sample_label(raw, prof)
+
+    # A raw transcript CSV is an sge_convert input. The other ingests read their own files
+    # from in_dir / in_prefix, so the run would ingest something other than the file named.
+    bad = [label(raw) for raw in raw_samples if raw.get("raw_transcript")]
+    if bad and ingest_method != "sge_convert":
+        sys.exit(f"ERROR: raw_transcript (--raw-transcript) is not supported on platform "
+                 f"'{platform}': its ingest ('{ingest_method}') reads the platform's own files from "
+                 f"{'in_prefix' if ingest_method == 'stereoseq' else 'in_dir'} and would ignore it "
+                 f"(sample(s) {', '.join(bad)}). Drop it, or supply an already-ingested transcript "
+                 f"as 'transcript' (--in-transcript).")
+    # The inert-role check above stops on a JSON sample; a sheet column or --in-* flag is
+    # reported instead. A cell-by-gene matrix is only worth converting when something reads
+    # the resulting MEX.
+    readable = consumable - (set() if "mex" in consumable else {"cellxgene"})
+    for raw in raw_samples[len(cfg.get("samples", [])):]:
+        for role in sorted({role_of[k] for k in raw if k in role_of} - readable):
+            say_for(prof, f"WARNING: nothing on platform '{platform}' reads the '{role}' input (wrong "
+                          f"--platform, or a leftover column/flag?); it is ignored for sample(s) ",
+                    label(raw), f". Roles this platform reads: {', '.join(sorted(readable))}.")
+
     # Per-image specs: the --images TSV (one row per image) plus any repeatable
     # --image CLI entries (each a comma-separated key=value row, for the single-sample
     # case). Both attach to samples by the `sample` column during resolve_sample.
-    prof["_image_rows"] = read_sheet(args.images) if args.images else []
-    prof["_image_rows"] += [parse_image_arg(s) for s in (args.image or [])]
+    # (`_from` records where a row was written, for the messages about it)
+    prof["_image_rows"] = [{**row, "_from": "--images"} for row in (read_sheet(args.images) if args.images else [])]
+    prof["_image_rows"] += [{**parse_image_arg(s), "_from": "--image"} for s in (args.image or [])]
+    check_image_rows(prof["_image_rows"], prof)
+    # The image entries --config itself writes (not the profile's own) get the same check.
+    cfg_images = cfg.get("images") or []
+    if isinstance(cfg_images, dict):
+        cfg_images = cfg_images.get("replace", cfg_images.get("add", []))
+    check_image_rows(list(cfg_images) + [im for samp in cfg.get("samples") or []
+                                         for im in samp.get("images") or []], prof, config=True)
 
     if not prof["out_dir"] and not prof["out_root"]:
         sys.exit("ERROR: --out-dir (or --out-root for independent per-sample models) is required.")
@@ -950,10 +1184,108 @@ def sheet_image_specs(raw, in_dir, cfg):
         src = _abs_in_dir(raw["dapi"], in_dir)
         is_ome = src.lower().endswith((".ome.tif", ".ome.tiff"))
         specs.append({"id": "dapi", "source": src, "kind": "single",
-                      "color": "0F73E6", "convert": "ome2png" if is_ome else "none"})
+                      "color": "0F73E6", "convert": "ome2png" if is_ome else "none",
+                      "_given": f"{raw['dapi']}, the sample's 'dapi' column/key"})
     if raw.get("hne") and not cfg.get("hne"):
-        specs.append({"id": "hne", "source": _abs_in_dir(raw["hne"], in_dir), "kind": "rgb"})
+        specs.append({"id": "hne", "source": _abs_in_dir(raw["hne"], in_dir), "kind": "rgb",
+                      "_given": f"{raw['hne']}, the sample's 'hne' column/key"})
     return specs
+
+
+# Per-image fields of an --images row / --image value beyond its addressing columns, and
+# the ones each image kind reads (plan_images / _cmd_rgb_image); `transform` stands for the
+# platform's transform column too.
+IMAGE_ROW_FIELDS = ("shrink_factor", "high_memory", "use_middle_page", "convert", "um_per_pixel",
+                    "georef_plain", "georeferenced", "georef_detect",
+                    "swapxy", "rotate", "flip_vertical", "flip_horizontal",
+                    "rescale", "rescale_range", "rescale_min", "rescale_max", "nodata", "flip_y")
+IMAGE_KIND_FIELDS = {
+    "single": {"color", "transform", "shrink_factor", "high_memory", "use_middle_page", "convert",
+               "um_per_pixel"},
+    "rgb": {"um_per_pixel", "georef_plain", "georeferenced", "georef_detect", "swapxy", "rotate",
+            "flip_vertical", "flip_horizontal", "rescale", "rescale_range", "rescale_min",
+            "rescale_max", "nodata"},
+    "prebuilt": {"flip_y"},
+}
+# An image entry written in --config (top-level `images`, a sample's `images`) is a spec in
+# the profile's own layout, which has a few keys an --images row does not: how the file is
+# found (match / suffix), raw importer flags, and the keys of the profile-only kinds.
+CONFIG_IMAGE_KIND_FIELDS = {
+    "single": {"extra_flags", "transform_flag", "transform_path"},
+    "rgb": {"um_per_pixel_json", "um_per_pixel_key"},
+    "prebuilt": set(),
+    "xenium_hne": {"alignment", "morphology_px_json", "morphology_px_key"},
+}
+
+
+def check_image_rows(rows, cfg, config=False):
+    """Report what the --images rows / --image values (or, with `config`, the image entries
+    of --config) give that will not be used: unknown columns/keys, a transform on a platform
+    that has none, and fields their image kind does not read. Whether an image that is
+    actually imported lacks the transform its platform places images by is reported where
+    the import is planned (plan_images)."""
+    where = "--config image entries" if config else "--images/--image"
+    tr = cfg.get("image_transform") or {}
+    tcols = {"transform"} | ({tr["column"]} if tr else set())
+    kind_fields = {k: set(v) for k, v in IMAGE_KIND_FIELDS.items()}
+    known = ({"sample", "sample_id", "type", "kind", "id", "img_id", "source", "src", "tif", "color"}
+             | tcols | set(IMAGE_ROW_FIELDS))
+    if config:
+        for k, v in CONFIG_IMAGE_KIND_FIELDS.items():
+            kind_fields.setdefault(k, set()).update(v)
+        kind_fields["single"].discard("transform")   # reported on its own below
+        known = (known - {"sample", "sample_id", "img_id", "src", "tif"}) | {"match", "suffix"} \
+            | set().union(*CONFIG_IMAGE_KIND_FIELDS.values())
+    all_fields = set().union(*kind_fields.values())
+    unknown = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            sys.exit(f"ERROR: an image entry in --config must be an object, got {row!r}.")
+        itype = row.get("type")
+        if not itype and not config:
+            continue   # reported by image_row_to_spec
+        iid = row.get("id") or row.get("img_id") or itype
+        # (a config entry's kind is not derived from its type: plan_images reads `kind` alone)
+        kind = row.get("kind") or ("single" if config else IMAGE_TYPES.get(itype, {}).get("kind", "single"))
+        if kind not in kind_fields:
+            sys.exit(f"ERROR: image '{iid}': unknown kind '{kind}' in {where}. "
+                     f"Kinds: {', '.join(kind_fields)}.")
+        if config:
+            if not iid:
+                sys.exit(f"ERROR: an image entry in --config has no 'id': {row}")
+            if not any(row.get(k) for k in ("source", "match", "suffix")):
+                sys.exit(f"ERROR: image '{iid}' in --config names no file: give 'source' (a path), "
+                         f"'match' (a name or glob under in_dir) or 'suffix' (appended to in_prefix).")
+            if kind == "single" and not row.get("color"):
+                sys.exit(f"ERROR: image '{iid}' in --config is a single-channel image and needs a "
+                         f"'color' (hex, e.g. 0F73E6).")
+        given = {"transform" if k in tcols or (not tr and k.endswith("_csv")) else k
+                 for k in row if not k.startswith("_")}
+        unknown |= given - known
+        if "transform" in given and not tr:
+            say_once(cfg, f"WARNING: image '{iid}' is given a transform, but platform "
+                          f"'{cfg['platform']}' defines none for images (profile 'image_transform'); "
+                          f"it is ignored and the image is imported without it.")
+            given.discard("transform")
+        elif "transform" in given and config:
+            # only an --images row / --image value is translated (image_row_to_spec)
+            say_once(cfg, f"WARNING: image '{iid}': the transform key "
+                          f"({', '.join(sorted(k for k in row if k in tcols))}) is not read in a --config "
+                          f"image entry and is ignored, so the image is imported without the transform. "
+                          f"Pass it as \"extra_flags\": [\"{tr['flag']}\", \"<path>\"], or give the "
+                          f"image as an --images row / --image value.")
+            given.discard("transform")
+        unread = sorted((given & all_fields) - kind_fields[kind])
+        if unread:
+            say_once(cfg, f"WARNING: image '{iid}': {', '.join(unread)} "
+                          f"{'is' if len(unread) == 1 else 'are'} not read for a '{kind}' image and "
+                          f"{'is' if len(unread) == 1 else 'are'} ignored (a '{kind}' image reads: "
+                          f"{', '.join(sorted(kind_fields[kind]))}).")
+    if unknown:
+        say_once(cfg, f"WARNING: {where}: {'key' if config else 'column'}(s) "
+                      f"{', '.join(sorted(unknown))} are not "
+                      f"recognized and are ignored. Recognized: "
+                      f"{', '.join(sorted(known - tcols if config else known))}.")
 
 
 def image_row_to_spec(row, cfg, in_dir):
@@ -965,7 +1297,8 @@ def image_row_to_spec(row, cfg, in_dir):
     by read_sheet, so any present key is meaningful."""
     itype = row.get("type")
     if not itype:
-        sys.exit(f"ERROR: --images row is missing the required 'type' column: {row}")
+        sys.exit(f"ERROR: {row.get('_from', '--images')} row is missing the required 'type' column: "
+                 f"{ {k: v for k, v in row.items() if not k.startswith('_')} }")
     reg = IMAGE_TYPES.get(itype, {})
     kind = row.get("kind") or reg.get("kind", "single")
     src = row.get("source") or row.get("src") or row.get("tif")
@@ -973,7 +1306,8 @@ def image_row_to_spec(row, cfg, in_dir):
         sys.exit(f"ERROR: --images row for type '{itype}' is missing an image path "
                  f"('source'/'src' column): {row}")
     spec = {"id": row.get("id") or row.get("img_id") or itype, "type": itype,
-            "kind": kind, "source": _abs_in_dir(src, in_dir)}
+            "kind": kind, "source": _abs_in_dir(src, in_dir),
+            "_given": f"{src}, {row.get('_from', '--images')}"}
     if kind not in ("rgb", "prebuilt"):
         # colorized single-channel: explicit column wins, else the type's default.
         # (A prebuilt PMTiles is copied as-is, so it takes no color.)
@@ -991,10 +1325,7 @@ def image_row_to_spec(row, cfg, in_dir):
         if val:
             spec["transform_flag"] = tr["flag"]
             spec["transform_path"] = _abs_in_dir(val, in_dir)
-    for k in ("shrink_factor", "high_memory", "use_middle_page", "convert", "um_per_pixel",
-              "georef_plain", "georeferenced", "georef_detect",
-              "swapxy", "rotate", "flip_vertical", "flip_horizontal",
-              "rescale", "rescale_range", "rescale_min", "rescale_max", "nodata", "flip_y"):
+    for k in IMAGE_ROW_FIELDS:
         if row.get(k):
             spec[k] = row[k]
     # Type-level field defaults from the registry (e.g. sbcd: a plain 1 um/pixel PNG, not
@@ -1074,30 +1405,59 @@ def parse_image_arg(s):
     return row
 
 
-def resolve_sample(raw, cfg):
-    """Resolve one sample's id, out_dir, and input roles."""
-    n = len(cfg["_raw_samples"])
-    if cfg.get("out_dir") and n == 1 and "id" not in raw:
+def sample_id_of(raw, cfg):
+    """The id sample `raw` resolves to, or None when it has none (see resolve_sample)."""
+    if cfg.get("out_dir") and len(cfg["_raw_samples"]) == 1 and "id" not in raw:
         # A lone --out-dir sample takes the generic id rather than the out-dir basename,
         # which is typically a long collection-style name and uninformative as a sample
         # id. The out-dir name is not lost: the packaged directory and catalog id become
         # <out_dir_basename>-rep1. An --out-root run keeps naming each sample after its
         # input instead, since those ids distinguish samples from one another.
-        sid = DEFAULT_SAMPLE_ID
-    else:
-        sid = raw.get("id")
-        if not sid and raw.get("in_dir"):
-            sid = os.path.basename(os.path.normpath(raw["in_dir"]))
-        # A prefix-addressed sample (Stereo-seq) has no directory of its own; its
-        # trailing path component is the chip/sample name (e.g. .../C04687E314).
-        if not sid and raw.get("in_prefix"):
-            sid = os.path.basename(raw["in_prefix"])
+        return DEFAULT_SAMPLE_ID
+    sid = raw.get("id")
+    if not sid and raw.get("in_dir"):
+        sid = os.path.basename(os.path.normpath(raw["in_dir"]))
+    # A prefix-addressed sample (Stereo-seq) has no directory of its own; its
+    # trailing path component is the chip/sample name (e.g. .../C04687E314).
+    if not sid and raw.get("in_prefix"):
+        sid = os.path.basename(raw["in_prefix"])
+    return sid or None
+
+
+def sample_label(raw, cfg):
+    """How a message names sample `raw` before the samples are resolved: its id, else
+    where it came from."""
+    return str(sample_id_of(raw, cfg) or ("the sample given by the --in-*/--raw-transcript flags"
+                                           if raw is cfg.get("_cli_sample") else f"a sample without id ({raw})"))
+
+
+def resolve_sample(raw, cfg):
+    """Resolve one sample's id, out_dir, and input roles."""
+    sid = sample_id_of(raw, cfg)
     if not sid:
-        sys.exit(f"ERROR: cannot determine id for sample {raw}")
+        if raw is cfg.get("_cli_sample"):
+            # --in-transcript/--in-cell-xy/... describe one more sample of their own; next
+            # to --samples or a 'samples' config block they do not apply to those samples.
+            sys.exit(f"ERROR: cannot determine an id for the sample given by the --in-*/"
+                     f"--raw-transcript file flags ({', '.join(f'{k}={v}' for k, v in raw.items())}). "
+                     f"These flags describe one sample of their own and do not apply to the "
+                     f"samples of --samples or of a 'samples' config block: there, give each "
+                     f"sample's files in its own columns/keys and drop the flags. To add this "
+                     f"sample to the run as well, give it --id.")
+        sys.exit(f"ERROR: cannot determine id for sample {raw}: give it an 'id' (or an in_dir / "
+                 f"in_prefix, whose basename is used).")
 
     out_dir = cfg["out_dir"] if cfg.get("out_dir") else os.path.join(cfg["out_root"], sid)
     in_dir = raw.get("in_dir")
     in_prefix = raw.get("in_prefix")
+    role_specs = cfg.get("roles", {})
+    if in_dir and not os.path.isdir(in_dir):
+        say_for(cfg, "WARNING: in_dir is not a directory, so no input file or image is "
+                     "auto-detected from it, for sample(s) ", f"{sid} ({in_dir})", ".")
+    if in_prefix and not any(e.get("suffix") for e in list(role_specs.values()) + cfg.get("images", [])):
+        say_for(cfg, f"WARNING: in_prefix (--in-prefix) only names the sample on platform "
+                     f"'{cfg['platform']}', which locates no input by a file-name suffix (give a "
+                     f"directory as in_dir / --in-dir); no file is read from it for sample(s) ", sid, ".")
 
     def sheet_value(role):
         # explicit role column wins, else a friendly alias column (e.g. tsv -> transcript)
@@ -1111,7 +1471,6 @@ def resolve_sample(raw, cfg):
     # Resolve roles: explicit column/alias/JSON value wins; else auto-detect, either as
     # a named `file` inside in_dir or as a `suffix` appended to in_prefix.
     roles = {}
-    role_specs = cfg.get("roles", {})
     for role in ROLE_KEYS:
         val = sheet_value(role)
         if val:
@@ -1129,8 +1488,15 @@ def resolve_sample(raw, cfg):
     # The mex role may instead be given as an explicit bcd/ftr/mtx triple (a dict
     # value, written as a 4-column --mex-list line) when a single directory does
     # not apply. An explicit `mex`/`mex_dir` column (handled above) takes precedence.
-    if "mex" not in roles and all(raw.get(k) for k in ("mex_bcd", "mex_ftr", "mex_mtx")):
+    triple = [k for k in ("mex_bcd", "mex_ftr", "mex_mtx") if raw.get(k)]
+    if "mex" not in roles and len(triple) == 3:
         roles["mex"] = {k: _abs_in_dir(raw[f"mex_{k}"], in_dir) for k in ("bcd", "ftr", "mtx")}
+    elif "mex" not in roles and triple:
+        say_for(cfg, "WARNING: mex_bcd, mex_ftr and mex_mtx are read only as a complete triple; an "
+                     "incomplete one is ignored for sample(s) ", f"{sid} (has only {', '.join(triple)})", ".")
+    if sheet_value("transcript") and raw.get("raw_transcript"):
+        say_for(cfg, "WARNING: both 'transcript' (already ingested) and 'raw_transcript' are given; "
+                     "the transcript is used as-is and the raw one is not ingested, for sample(s) ", sid, ".")
 
     # Images from the --images TSV whose `sample` targets this sample (an exact id,
     # or '*'/blank meaning every sample).
@@ -1201,7 +1567,10 @@ def ingest_source_problem(s, cfg):
     tx = s["roles"].get("transcript")
     if tx:
         return None if os.path.exists(tx) else f"transcript file not found: {tx}"
-    if in_dir and not os.path.isdir(in_dir):
+    # A raw transcript CSV is a complete source for sge_convert on its own (cmd_sge_convert),
+    # so a bad in_dir does not leave such a sample without one; resolve_sample reports it.
+    raw_tx = s.get("raw_transcript") if method == "sge_convert" else None
+    if in_dir and not os.path.isdir(in_dir) and not (raw_tx and not ing.get("inputs")):
         return f"in_dir is not a directory: {in_dir}"
     if method in REFORMAT_METHODS:
         return None if in_dir else f"no in_dir ({cfg['platform']} ingest reads its input files from in_dir)"
@@ -1210,7 +1579,6 @@ def ingest_source_problem(s, cfg):
         if not gef:
             return f"no {ing.get('gef_suffix', '.tissue.gef')} input (give in_prefix or a 'gef' column)"
         return None if os.path.exists(gef) else f"gef file not found: {gef}"
-    raw_tx = s.get("raw_transcript")
     if raw_tx:
         return None if os.path.exists(raw_tx) else f"raw_transcript file not found: {raw_tx}"
     if ing.get("input_roles"):
@@ -1265,9 +1633,14 @@ def check_ingest_sources(samples, raw_samples, cfg):
                 + (" or 'in_prefix' (--in-prefix)" if method == "stereoseq" else ""))
     msg = (f"ERROR: {len(problems)} sample(s) have no transcript source:\n" + "\n".join(problems)
            + "\nEach sample needs one of:\n" + "\n".join(f"  - {w}" for w in ways))
-    if unknown:
-        msg += (f"\nUnrecognized sample column(s), ignored: {', '.join(sorted(unknown))}. "
-                f"Check the spelling against the recognized columns: {', '.join(sorted(KNOWN_SAMPLE_KEYS))}.")
+    # Sheet columns were already reported in full when the sheet was read (build_config).
+    reported = unknown & cfg.get("_sheet_unknown_reported", set())
+    if reported:
+        msg += (f"\nThe unrecognized sample-sheet column(s) reported above "
+                f"({', '.join(sorted(reported))}) are ignored, and are the likely cause.")
+    if unknown - reported:
+        msg += (f"\nUnrecognized sample key(s), ignored: {', '.join(sorted(unknown - reported))}. "
+                f"Check the spelling against the recognized ones: {', '.join(sorted(KNOWN_SAMPLE_KEYS))}.")
     sys.exit(msg)
 
 
@@ -1823,12 +2196,24 @@ def cmd_cartload_multi(fic_dir, cart_root, multi_id, cfg):
 
 def resolve_image_ops(cfg, s):
     """Return concrete image operations (source resolved, deduped by id)."""
-    ops, seen = [], set()
-    # Per-sample images take precedence over the profile's for the same id.
-    entries = s.get("images", []) + cfg.get("images", [])
-    for spec in entries:
+    ops = []
+    # Per-sample images take precedence over the profile's for the same id. They were named
+    # for this sample (--images/--image, a sheet dapi/hne column, a sample's `images`), so
+    # one that is dropped is reported; a profile entry that matches nothing is not.
+    own = s.get("images", [])
+    report = cfg.get("_report_images", True)   # off when the images stage is not selected
+    seen = {}
+
+    def named(spec):   # the file of an image as its entry names it, and where it was given
+        return spec.get("_given") or f"{spec.get('source') or spec.get('match') or spec.get('suffix')}, --config"
+    for n, spec in enumerate(own + cfg.get("images", [])):
         iid = spec.get("id")
         if iid in seen:
+            if n < len(own) and report:
+                say_for(cfg, f"WARNING: more than one image given for a sample has id '{iid}' "
+                             f"(the id defaults to the type): the first ({seen[iid]}) is "
+                             f"imported and the other ({named(spec)}) is not, for sample(s) ", s["id"],
+                        ". Give each image its own 'id' to import both.")
             continue
         if "source" in spec:
             src = spec["source"]
@@ -1836,6 +2221,10 @@ def resolve_image_ops(cfg, s):
                 cand = os.path.join(s["in_dir"], src)
                 src = cand if os.path.exists(cand) else src
             if not os.path.exists(src):
+                if n < len(own) and report:
+                    say_for(cfg, f"WARNING: image '{iid}' ({spec['source']}) was not found (a relative "
+                                 f"path is looked up in the working directory, then in the sample's "
+                                 f"in_dir) and is not imported for sample(s) ", s["id"], ".")
                 continue
         elif "suffix" in spec:   # appended to the sample's in_prefix
             src = first_existing(s["in_prefix"] + spec["suffix"]) if s.get("in_prefix") else None
@@ -1845,8 +2234,9 @@ def resolve_image_ops(cfg, s):
             src = first_glob(s["in_dir"], spec["match"]) if s.get("in_dir") else None
             if not src:
                 continue
-        seen.add(iid)
-        ops.append({**spec, "source": src})
+        seen[iid] = named(spec)
+        ops.append({**{k: v for k, v in spec.items() if k != "_given"}, "source": src,
+                    "_own": n < len(own), "_named": named(spec)})
     return ops
 
 
@@ -1882,10 +2272,12 @@ def plan_images(cfg, s, cart_dir, multi, transcript=None):
             # pixels; `alignment` is a glob under in_dir). `morphology_px_json`/`_key` name the
             # morphology pixel size (um), from which the H&E pixel size follows; without them
             # it is read from the H&E OME-TIFF metadata.
-            aln = first_glob(s["in_dir"], op["alignment"]) if s.get("in_dir") else None
+            aln = first_glob(s["in_dir"], op["alignment"],
+                             f"It is the alignment CSV of H&E image '{iid}'; keep only the one "
+                             f"that belongs to it in the directory.") if s.get("in_dir") else None
             if not aln:
-                print(f"NOTE: sample {s['id']}: skipping image '{iid}': no alignment CSV matching "
-                      f"'{op['alignment']}'.", file=sys.stderr)
+                print(f"WARNING: sample {s['id']}: H&E image '{iid}' ({src}) is not imported: no "
+                      f"alignment CSV matching '{op['alignment']}' in its in_dir.", file=sys.stderr)
                 continue
             parts = [f"cartloader image_xenium_hne2pmtiles --tif {src} --csv {aln}",
                      f"--out-prefix {os.path.join(cart_dir, iid)}",
@@ -1919,6 +2311,16 @@ def plan_images(cfg, s, cart_dir, multi, transcript=None):
             # A plain (non-OME) TIFF carries no pixel size, so state the scale directly:
             # a Stereo-seq *_regist.tif at 0.5 um/pixel georeferences as px_per_um = 2.
             upp = op.get("um_per_pixel", idef.get("um_per_pixel"))
+            tr = cfg.get("image_transform")
+            if (tr and op.get("_own") and not transform and not upp and cfg.get("_report_images", True)
+                    and tr["flag"] not in " ".join(op.get("extra_flags", []))):
+                say_for(cfg, f"WARNING: image '{iid}' ({op['_named']}) has no transform ('{tr['column']}' / "
+                             f"'transform'), which is what places a single-channel image on platform "
+                             f"'{cfg['platform']}'; it is imported in its own pixel coordinates and "
+                             f"will likely not line up with the transcripts, for sample(s) ", s["id"],
+                        f". Give the image as an --images row / --image value with a '{tr['column']}' "
+                        f"(or 'transform') field (in a --config image entry: \"extra_flags\": "
+                        f"[\"{tr['flag']}\", \"<path>\"]), or state its um_per_pixel.")
             if upp:
                 ppu = 1.0 / float(upp)
                 transform += f"--px-per-um-x {ppu:g} --px-per-um-y {ppu:g} "
@@ -1946,10 +2348,16 @@ def plan_images(cfg, s, cart_dir, multi, transcript=None):
             cmds.append(f"cartloader import_visiumhd_square --in-dir {sub} "
                         f"--outprefix {os.path.join(cart_dir, sq['suffix'])} "
                         f"--bin-size {sq['bin_size']} --update-catalog")
+        elif sub:
+            say_for(cfg, f"NOTE: no {sq['subdir']} under in_dir, so the {sq['bin_size']} um square-bin "
+                         f"layer ({sq['suffix']}) is not imported for sample(s) ", s["id"], ".")
     ci = cfg.get("cell_import")
     if ci and s.get("in_dir") and os.path.exists(os.path.join(s["in_dir"], ci["detect_dir"])):
         cmds.append(f"cartloader import_visiumhd_cell --in-dir {s['in_dir']} "
                     f"--outprefix {os.path.join(cart_dir, ci['suffix'])} --all --update-catalog")
+    elif ci and s.get("in_dir"):
+        say_for(cfg, f"NOTE: no {ci['detect_dir']} under in_dir, so the platform's own cell "
+                     f"segmentation ({ci['suffix']}) is not imported for sample(s) ", s["id"], ".")
 
     # Per-sample cluster imports for joint runs (e.g. Xenium Ranger clusters):
     # a cell analysis flagged with `multi_import` is imported per sample here
@@ -2079,6 +2487,10 @@ def _cmd_rgb_image(cfg, s, iid, src, cart_dir, settings):
         # A fixed scale, for a registered image whose um/pixel is a property of the
         # platform rather than of the run (e.g. Stereo-seq *_regist.tif at 0.5).
         upp = f"--um-per-pixel {settings['um_per_pixel']}"
+    elif jrel:
+        sys.exit(f"ERROR: sample {s['id']}: image '{iid}' ({src}) takes its scale (um/pixel) from "
+                 f"{jrel} under the sample's in_dir, but the sample has no in_dir, so it would be "
+                 f"placed at 1 um/pixel. Give the sample its in_dir.")
     plain = "--georef-plain" if settings.get("georef_plain") else ""
     cmds.append(f"cartloader image_png2pmtiles --in-img {src} --out-prefix {prefix} "
                 f"--geotif2mbtiles --mbtiles2pmtiles --georeference {plain} {upp}{orient}{rescale}".strip() + image_limit_flags(cfg))
@@ -2120,7 +2532,7 @@ def cmd_anno(cart_dir, args, multi=False, tissue=None, tissue_sheet=None):
     if args.redo_anno:
         cmd += " --overwrite"
     if deep:
-        cmd += f" --deep --effort {args.anno_effort}"
+        cmd += f" --deep --effort {args.anno_effort or 'high'}"
         if tissue_sheet:
             cmd += f" --sample-sheet {tissue_sheet}"
     return cmd
@@ -2182,6 +2594,8 @@ def add_targets(mm, samples, cfg, args):
     # Every sample id in the run (not just this group's): a user-supplied list file may
     # legitimately cover the whole run while each --out-root group sees one sample.
     cfg["_all_sids"] = [s["id"] for s in samples]
+    # What a stage would report is only worth saying when that stage is part of this run.
+    cfg["_report_images"] = on("images")
 
     groups = {}
     for s in samples:
@@ -2221,6 +2635,25 @@ def add_targets(mm, samples, cfg, args):
             if s["roles"].get("transcript"):
                 transcript[s["id"]] = s["roles"]["transcript"]
                 preingested.append(s["id"])
+                if method == "sge_convert" and s["roles"].get("cellxgene") and not s["roles"].get("mex"):
+                    say_for(cfg, "WARNING: a cell-by-gene matrix (cellxgene) is converted to a MEX only "
+                                 "while a raw transcript is ingested; it is not used for sample(s) ", s["id"],
+                            ", which supply an already-ingested transcript. Convert it beforehand and "
+                            "give the result as 'mex', or supply the raw transcript instead.")
+                # Likewise the assignment of molecules to cells from the boundaries.
+                if (ing.get("assign_cell_id") and s["roles"].get("boundaries") and not s.get("has_tx_cell_id")
+                        and not s["roles"].get("mex") and not cfg.get("_no_ficture") and on("cells")):
+                    cols = _transcript_columns(s["roles"]["transcript"])
+                    if cols is None or len(cols[0]) < 5:
+                        say_for(cfg, "WARNING: molecules are assigned to cells from the cell boundaries "
+                                     "(spatula tsv-add-cell-id) only while a raw transcript is ingested; "
+                                     "that step is skipped for sample(s) ",
+                                s["id"] + ("" if cols is None else f" (its transcript has {len(cols[0])} columns)"),
+                                ", which supply an already-ingested transcript. The cell analysis is "
+                                "still planned and reads each molecule's cell id from the 5th column "
+                                "of that transcript (X, Y, gene, count, cell_id), so it finds no cells "
+                                "unless the file carries one. Supply the raw transcript instead, or a "
+                                "transcript that already has the cell-id column.")
                 # A ready-made transcript needs no ingest target, unless it is to be
                 # polygon-filtered (below), which is then its only ingest step.
                 if not s.get("geojson"):
@@ -2334,7 +2767,7 @@ def add_targets(mm, samples, cfg, args):
         cells_flag = os.path.join(mkdir, "cells.done")
         # Cell analyses decode against a trained model, so they cannot run without one.
         active_cells = [] if cfg.get("_no_ficture") else \
-            plan_cell_analyses(grp, sge_root, cfg, fic_dir, default_model_id, multi)
+            plan_cell_analyses(grp, sge_root, cfg, fic_dir, default_model_id, multi, report=on("cells"))
         if active_cells and on("cells"):
             cmds = [c["cmd"] for c in active_cells]
             # Files converted from a `metadata` table are inputs of the cells stage: they
@@ -2507,6 +2940,117 @@ def _check_list_ids(path, role, ca_id, grp_sids, all_sids):
               f"sample(s): {', '.join(missing)}", file=sys.stderr)
 
 
+def _contributes(ca, s):
+    """True when sample `s` supplies what the role-driven cell analysis `ca` needs: all of
+    `uses` and, if set, one of `any_uses` (see _resolve_cell_inputs)."""
+    explicit = explicit_lists(ca)
+
+    def has(r):
+        if r in explicit:
+            return True
+        return bool(s.get("has_tx_cell_id")) if r == "tx_cell_id" else bool(s["roles"].get(r))
+    any_uses = ca.get("any_uses", [])
+    return all(has(r) for r in ca.get("uses", [])) and (not any_uses or any(has(r) for r in any_uses))
+
+
+# role -> the single-sample flag that names its file
+ROLE_CLI_FLAG = {"xy": "--in-cell-xy", "boundaries": "--in-cell-boundary", "cellxgene": "--in-cellxgene"}
+
+
+def _role_words(role, cfg):
+    """A role as the user supplies it on this platform: the file it is auto-detected from,
+    the sheet column / config key, and the single-sample flag."""
+    ing = cfg.get("ingest", {})
+    method = ing.get("method", "sge_convert")
+    specs = cfg.get("roles", {})
+    if role == "tx_cell_id":
+        return "a cell-id column in the raw transcript (named with --colname-transcript-cell)"
+
+    def ways(r):
+        spec, out = specs.get(r, {}), []
+        if spec.get("file"):
+            out.append(f"{spec['file']} under in_dir")
+        if spec.get("suffix"):
+            out.append(f"<in_prefix>{spec['suffix']}")
+        if r in ing.get("produces", {}):
+            out.append("written by this platform's ingest from in_dir")
+        out.append(f"a '{r}' column/key" + (f" or {ROLE_CLI_FLAG[r]}" if r in ROLE_CLI_FLAG else ""))
+        return out
+    how = ways(role)
+    if role == "cell_tsv" and method == "stereoseq":
+        how.insert(0, f"converted from <in_prefix>{specs.get('cellbin_gef', {}).get('suffix', '.cellbin.gef')}")
+    if role == "mex" and method == "sge_convert":
+        how.append("or converted from a cell-by-gene CSV: " + ", ".join(ways("cellxgene")))
+    return f"{role} ({', '.join(how)})"
+
+
+def _cell_input_need(ca, cfg=None):
+    """The per-cell input a role-driven cell analysis needs: role names alone, or with
+    `cfg` each role as the user supplies it (see _role_words)."""
+    def words(roles):
+        return ", ".join(roles) if cfg is None else "; ".join(_role_words(r, cfg) for r in roles)
+    need = [f"all of {words(ca['uses'])}"] if ca.get("uses") else []
+    if ca.get("any_uses"):
+        need.append(f"one of {words(ca['any_uses'])}")
+    return ("; and " if cfg else "; ").join(need) or "none declared"
+
+
+def _transcript_columns(path):
+    """(fields of the first line, whether it is a header) of an ingested transcript TSV, or
+    None when it cannot be read. A first line whose X is a number is data, not a header."""
+    try:
+        with (gzip.open if str(path).endswith(".gz") else open)(path, "rt", encoding="utf-8-sig") as f:
+            line = f.readline().rstrip("\r\n")
+    except (OSError, UnicodeDecodeError, EOFError):
+        return None
+    if not line.strip():
+        return None
+    fields = [c.strip() for c in line.lstrip("#").split("\t")]
+    try:
+        float(fields[0])
+        return fields, False
+    except ValueError:
+        return fields, True
+
+
+def check_generic_cell_column(grp, cfg):
+    """--colname-cell on the generic platform only switches the cell analysis on: the cell id
+    is then read from the 5th column of each transcript, whatever --colname-cell says. Stop
+    when a transcript has no such column or carries the named column elsewhere, and say so
+    when the 5th column goes by another name."""
+    col, ing = cfg["colname_cell"], cfg.get("ingest", {})
+    for s in grp:
+        tx = s["roles"].get("transcript")
+        if not tx:
+            # ingested here: sge_convert writes a 5th column only for a declared cell-id column
+            if not ing.get("csv_colname_cell") and not ing.get("csv_colnames_others"):
+                say_for(cfg, f"WARNING: --colname-cell {col} turns on the cell analysis, which reads "
+                             f"the cell id from the 5th column of the ingested transcript, but ingest "
+                             f"carries no cell-id column there unless --colname-transcript-cell names "
+                             f"it in the raw transcript; none is named for sample(s) ", s["id"], ".")
+            continue
+        cols = _transcript_columns(tx)
+        if cols is None:
+            continue
+        fields, header = cols
+        if len(fields) < 5:
+            sys.exit(f"ERROR: --colname-cell {col} turns on the cell analysis, which reads the cell "
+                     f"id from the 5th column of the transcript (X, Y, gene, count, cell_id), but "
+                     f"the transcript of sample {s['id']} has only {len(fields)} column(s)"
+                     + (f" ({', '.join(fields)})" if header else "") + f": {tx}. Supply a transcript "
+                     f"with the cell-id column, or drop --colname-cell to run without cell analysis.")
+        if header and fields[4] != col:
+            if col in fields:
+                sys.exit(f"ERROR: --colname-cell {col}: the transcript of sample {s['id']} has that "
+                         f"column in position {fields.index(col) + 1}, but the cell analysis reads "
+                         f"the cell id from the 5th column, which is '{fields[4]}' ({tx}). Reorder "
+                         f"the columns to X, Y, gene, count, {col}.")
+            say_for(cfg, f"WARNING: --colname-cell {col}: no column of that name in the transcript; "
+                         f"the cell id is read from the 5th column, which is named '{fields[4]}', "
+                         f"for sample(s) ", s["id"], f". Pass --colname-cell {fields[4]} if that is the "
+                    f"cell-id column.")
+
+
 def _resolve_cell_inputs(ca, grp, cfg):
     """Decide whether a cell analysis runs for this group and which file roles feed
     it. Returns (contributing_samples, required_list_roles) or (None, None) if it
@@ -2530,11 +3074,6 @@ def _resolve_cell_inputs(ca, grp, cfg):
     analysis to run (see explicit_lists).
     """
     explicit = explicit_lists(ca)
-
-    def _has(s, r):
-        if r in explicit:
-            return True
-        return bool(s.get("has_tx_cell_id")) if r == "tx_cell_id" else bool(s["roles"].get(r))
     if ca.get("generic_cell"):
         mex_ok = all(s["roles"].get("mex") for s in grp)
         cellid_ok = bool(cfg.get("colname_cell"))
@@ -2552,13 +3091,7 @@ def _resolve_cell_inputs(ca, grp, cfg):
     else:
         uses = list(ca.get("uses", []))
         any_uses = list(ca.get("any_uses", []))
-        def _contributes(s):
-            if not all(_has(s, r) for r in uses):
-                return False
-            if any_uses and not any(_has(s, r) for r in any_uses):
-                return False
-            return True
-        contributing = [s for s in grp if _contributes(s)]
+        contributing = [s for s in grp if _contributes(ca, s)]
         if not contributing:
             return None, None
         # Analyses that decode all samples jointly need every sample to contribute.
@@ -2640,7 +3173,7 @@ def _table_header(path, what):
     return delim, [c.strip() for c in next(csv.reader([line.rstrip("\r\n")], delimiter=delim))]
 
 
-def cell_metadata_spec(ca):
+def cell_metadata_spec(ca, cfg=None):
     """Validate the `metadata` / `umap` keys of a cell analysis and resolve them into how
     its tables are read; None for an analysis without `metadata`.
 
@@ -2655,7 +3188,8 @@ def cell_metadata_spec(ca):
 
     Paths are made absolute in place. Returns {path, delim, sample, cell, cluster, umap},
     where `sample` is a column name or None and `umap` is None or {path, delim, sample,
-    cell, x, y}."""
+    cell, x, y}. With `cfg` (at planning), an embedding the table has but that is not used
+    is reported."""
     cid = ca.get("id", "?")
     present = [k for k in CELL_METADATA_KEYS if ca.get(k) is not None]
     if not present:
@@ -2732,9 +3266,19 @@ def cell_metadata_spec(ca):
         spec["umap"] = {"path": upath, "delim": udelim, "cell": unames["cell"],
                         "x": unames["x"], "y": unames["y"],
                         "sample": unames["sample"] if unames["sample"] in uhdrs else None}
+        if cfg is not None and names["umap_x"] in hdrs and names["umap_y"] in hdrs:
+            say_once(cfg, f"NOTE: cell analysis '{cid}': the metadata table has UMAP columns too "
+                          f"({names['umap_x']}, {names['umap_y']}); the separate 'umap' file {upath} "
+                          f"is the one used.")
     elif names["umap_x"] in hdrs and names["umap_y"] in hdrs:
         spec["umap"] = {"path": path, "delim": delim, "cell": names["cell"],
                         "x": names["umap_x"], "y": names["umap_y"], "sample": spec["sample"]}
+    elif cfg is not None and any("umap" in h.lower() for h in hdrs):
+        say_once(cfg, f"WARNING: {path} (cell analysis '{cid}', metadata) has column(s) "
+                      f"{', '.join(h for h in hdrs if 'umap' in h.lower())} but not both "
+                      f"'{names['umap_x']}' and '{names['umap_y']}', so its embedding is not used and "
+                      f"the UMAP is computed from the decode. Name its columns in "
+                      f"'metadata_colnames' (umap_x, umap_y) to use it.")
     return spec
 
 
@@ -2793,7 +3337,7 @@ def _read_cell_table(path, delim, columns, grp_sids, cfg, what):
     return df[df["sample_id"].isin(grp_sids)]
 
 
-def convert_cell_metadata(cid, spec, grp_sids, cfg, sge_root):
+def convert_cell_metadata(cid, spec, grp_sids, cfg, sge_root, report_sids=None):
     """Convert cell analysis `cid`'s `metadata` table (`spec`, from cell_metadata_spec) into the files
     the cells stage consumes for one out_dir group, all under `sge_root`:
 
@@ -2817,7 +3361,16 @@ def convert_cell_metadata(cid, spec, grp_sids, cfg, sge_root):
         "sample_id": spec["sample"], "cell_id": spec["cell"], "label": spec["cluster"],
         **({"x": umap["x"], "y": umap["y"]} if in_table else {})}, grp_sids, cfg, what)
 
-    lab = df[~df["label"].str.lower().isin(CELL_METADATA_NO_VALUE)]
+    unlabelled = df["label"].str.lower().isin(CELL_METADATA_NO_VALUE)
+    for sid, n in df[unlabelled].groupby("sample_id").size().items():
+        if report_sids is not None and sid not in report_sids:
+            continue   # a sample this analysis does not cover: its labels are not used at all
+        total = int((df["sample_id"] == sid).sum())
+        # Routine for a table that keeps QC-failed cells; more than half suggests a wrong column.
+        say_for(cfg, f"{'WARNING' if 2 * n > total else 'NOTE'}: {path} ({what}): rows without a "
+                     f"cluster label (empty, NA or NaN) are left out of this analysis: ",
+                f"{sid}: {n} of {total} rows", ".")
+    lab = df[~unlabelled]
     for col, kind in (("label", "cluster label"), ("cell_id", "cell id")):
         bad = lab[lab[col].str.contains(r"[\t\r\n]", regex=True) | (lab[col] == "")]
         if len(bad):
@@ -2866,17 +3419,29 @@ def convert_cell_metadata(cid, spec, grp_sids, cfg, sge_root):
             {"sample_id": umap["sample"], "cell_id": umap["cell"], "x": umap["x"], "y": umap["y"]},
             grp_sids, cfg, uwhat)
         umap_path = _write_if_changed(os.path.join(sge_root, f"umap.{cid}.tsv.gz"),
-                                      _canonical_umap(udf, lab, grp_sids, umap["path"], uwhat))
+                                      _canonical_umap(udf, lab, None if in_table else df, grp_sids,
+                                                      umap["path"], uwhat, cfg))
         deps.append(umap_path)
     return {"alias": alias, "umap": umap_path, "deps": deps}
 
 
-def _canonical_umap(udf, lab, grp_sids, path, what):
+def _canonical_umap(udf, lab, cells, grp_sids, path, what, cfg):
     """The supplied embedding (sample_id, cell_id, x, y as strings) restricted to the
     labelled cells of `lab`, as the text of the joint table run_ficture2_multi_cells
-    --umap-tsv reads. A cell with empty/NA coordinates has no UMAP point."""
+    --umap-tsv reads. A cell with empty/NA coordinates has no UMAP point. `cells` is the
+    metadata table when the embedding is a separate file (else None): a UMAP row for a
+    cell that table does not have at all is reported, as is a labelled cell left without
+    a UMAP point; a row for a cell that is merely unlabelled is not."""
     import numpy as np
     import pandas as pd
+    if cells is not None:
+        stray = udf.merge(cells[["sample_id", "cell_id"]].drop_duplicates(), how="left",
+                          on=["sample_id", "cell_id"], indicator=True)
+        stray = stray[stray["_merge"] == "left_only"]
+        for sid, sub in stray.groupby("sample_id"):
+            say_for(cfg, f"WARNING: {path} ({what}): rows for cells that the metadata table does not "
+                         f"have are ignored (check that both write cell ids the same way): ",
+                    f"{sid}: {len(sub)} rows (e.g. cell {sub['cell_id'].iloc[0]!r})", ".")
     no_value = udf["x"].str.lower().isin(CELL_METADATA_NO_VALUE) | udf["y"].str.lower().isin(CELL_METADATA_NO_VALUE)
     udf = udf[~no_value].merge(lab[["sample_id", "cell_id"]], on=["sample_id", "cell_id"])
     xy = udf[["x", "y"]].apply(pd.to_numeric, errors="coerce")
@@ -2898,6 +3463,12 @@ def _canonical_umap(udf, lab, grp_sids, path, what):
         sys.exit(f"ERROR: {path} ({what}) has no UMAP coordinates for any labelled cell of "
                  f"sample(s) {', '.join(missing)}; check that its sample and cell ids match "
                  f"the metadata table's.")
+    n_lab, n_umap = lab.groupby("sample_id").size(), udf.groupby("sample_id").size()
+    for sid in grp_sids:
+        if n_umap[sid] < n_lab[sid]:
+            say_for(cfg, f"WARNING: {path} ({what}): labelled cells without a UMAP position (no row, "
+                         f"or empty/NA coordinates) are absent from the UMAP layer: ",
+                    f"{sid}: {n_lab[sid] - n_umap[sid]} of {n_lab[sid]} cells", ".")
     max_x, max_y = udf["UMAP1"].abs().max(), udf["UMAP2"].abs().max()
     if max_x > UMAP_MAX_ABS_X or max_y > UMAP_MAX_ABS_Y:
         scale = min(UMAP_MAX_ABS_X / max_x if max_x > 0 else math.inf,
@@ -2930,7 +3501,133 @@ def samples_for_analysis(ca, grp):
     return view
 
 
-def plan_cell_analyses(grp, sge_root, cfg, fic_dir, default_model_id, multi):
+def _raw_transcript_path(s, cfg):
+    """The raw transcript text file sge_convert will ingest for sample `s` (an explicit
+    raw_transcript, else the first profile autodetect candidate present in in_dir), or
+    None when there is none or it is not a readable CSV/TSV."""
+    path = s.get("raw_transcript")
+    if not path and s.get("in_dir"):
+        path = next((p for p in (os.path.join(s["in_dir"], c["file"])
+                                 for c in cfg.get("ingest", {}).get("autodetect", []))
+                     if os.path.exists(p)), None)
+    if path and os.path.isfile(path) and re.search(r"\.(csv|tsv|txt)(\.gz)?$", path):
+        return path
+    return None
+
+
+def autodetect_transcript_cell_column(samples, cfg):
+    """Turn on cell analysis from the raw transcript's own cell-id column when the profile
+    names one to look for (ingest.csv_colname_cell_auto, e.g. MERFISH `cell_id`), none was
+    declared, and no sample brings another per-cell source (boundaries, a MEX or a
+    cell-by-gene matrix): then the column is the only thing that assigns molecules to
+    cells. Every sample must carry it, since ingest is configured once for the run."""
+    ing = cfg.get("ingest", {})
+    col = ing.get("csv_colname_cell_auto")
+    if not col or ing.get("csv_colname_cell") or not samples:
+        return
+    def has_col(s):
+        path = _raw_transcript_path(s, cfg)
+        return bool(path) and col in _table_header(path, "raw transcript")[1]
+
+    other = [s["id"] for s in samples if any(s["roles"].get(r) for r in ("boundaries", "mex", "cellxgene"))]
+    if other or any(s["roles"].get("transcript") for s in samples):
+        unused = [s["id"] for s in samples if not s["roles"].get("transcript") and has_col(s)]
+        if other and unused:
+            alone = [sid for sid in unused if sid not in other]
+            print(f"NOTE: the raw transcript of sample(s) {', '.join(unused)} has a '{col}' column, "
+                  f"which is not used: sample(s) {', '.join(other)} give cell boundaries or a "
+                  f"cell-by-gene matrix, and their cells are taken from those."
+                  + (f" Sample(s) {', '.join(alone)} give neither, so nothing assigns their "
+                     f"molecules to cells." if alone else "")
+                  + f" Pass --colname-transcript-cell {col} to assign molecules to cells from the "
+                  f"column instead, in every sample.", file=sys.stderr)
+        return
+    have = [has_col(s) for s in samples]
+    if all(have):
+        ing["csv_colname_cell"] = col
+        for s in samples:
+            s["has_tx_cell_id"] = True
+        print(f"NOTE: the raw transcripts carry a '{col}' column and no cell boundaries or "
+              f"cell-by-gene matrix were given: "
+              + ("carrying it into the ingested transcript as its cell-id column; no cell "
+                 "analysis runs from it under --no-ficture " if cfg.get("_no_ficture") else
+                 "assigning molecules to cells from it ")
+              + f"(as --colname-transcript-cell {col}; --colname-transcript-cell none turns "
+              f"this off).", file=sys.stderr)
+    elif any(have):
+        missing = ", ".join(s["id"] for s, h in zip(samples, have) if not h)
+        print(f"WARNING: only some raw transcripts carry a '{col}' column (not: {missing}); "
+              f"it is not used for cell analysis.", file=sys.stderr)
+
+
+def _tx_cell_col_hint(ca, lacking, cfg, run_wide=False):
+    """The usual cause of a sample without per-cell input: its raw transcript carries a
+    per-molecule cell-id column that was not declared, so nothing says which molecule
+    belongs to which cell. Returns the sentence that says so ("" when it does not apply),
+    only where declaring the column would help: an sge_convert ingest, an analysis that
+    takes it. `run_wide` adds that the flag applies to every sample of the run."""
+    ing = cfg.get("ingest", {})
+    if (ing.get("csv_colname_cell") or ing.get("method", "sge_convert") != "sge_convert"
+            or "tx_cell_id" not in ca.get("uses", []) + ca.get("any_uses", [])):
+        return ""
+    for s in lacking:
+        raw = None if s["roles"].get("transcript") else _raw_transcript_path(s, cfg)
+        if not raw:
+            continue
+        cols = [c for c in _table_header(raw, "raw transcript")[1]
+                if c.strip().lower() in ("cell_id", "cell", "cellid")]
+        if not cols:
+            continue
+        if cfg.get("_tx_cell_none"):
+            return (f" The raw transcript has a '{cols[0]}' column, which --colname-transcript-cell "
+                    f"none told the run not to use: drop that flag, or pass "
+                    f"--colname-transcript-cell {cols[0]}, to assign molecules to cells from it.")
+        return (f" The raw transcript has a '{cols[0]}' column: add --colname-transcript-cell "
+                f"{cols[0]} to assign molecules to cells from it"
+                + (" (in every sample of the run, in place of the cell boundaries)." if run_wide else "."))
+    return ""
+
+
+def _no_cell_input_reason(ca, grp, cfg):
+    """Why cell analysis `ca` has no input for the samples of `grp` (as the analysis sees
+    them, see samples_for_analysis), with the likely fix: (ids of the samples at fault, the
+    rest of a sentence that starts "sample(s) <ids>")."""
+    ing = cfg.get("ingest", {})
+    if ca.get("generic_cell"):
+        lacking = list(grp)
+        why = (" are not set up for it: this platform's cell analysis runs only when --colname-cell "
+               "names the cell-id column of the transcript (its 5th column), or when every sample "
+               "has a 'mex' directory, and neither is the case.")
+        with_mex = [s["id"] for s in grp if s["roles"].get("mex")]
+        if with_mex:
+            why += f" (Only sample(s) {', '.join(with_mex)} have a 'mex'.)"
+        if "mex" in explicit_lists(ca):
+            why += (" (The MEX list given with --list-mex / lists.mex does not count: this "
+                    "analysis reads each sample's own 'mex'.)")
+        if ing.get("csv_colname_cell"):
+            why += (f" --colname-transcript-cell {ing['csv_colname_cell']} only names the column a "
+                    f"raw transcript's ingest carries through; it does not turn the cell analysis "
+                    f"on: add --colname-cell {ing['csv_colname_cell']} for that.")
+        else:
+            # a transcript that does carry a 5th column: most likely the cell id, undeclared
+            for s in grp:
+                cols = _transcript_columns(s["roles"]["transcript"]) if s["roles"].get("transcript") else None
+                if cols and cols[1] and len(cols[0]) >= 5:
+                    why += (f" The transcript of sample {s['id']} has a 5th column, '{cols[0][4]}': "
+                            f"add --colname-cell {cols[0][4]} to run the cell analysis from it.")
+                    break
+    else:
+        lacking = [s for s in grp if not _contributes(ca, s)]
+        why = f" do not supply the per-cell input it needs: {_cell_input_need(ca, cfg)}."
+        have = [s["id"] for s in grp if s not in lacking]
+        if have:
+            why += (f" It decodes all samples together (require_all), so it does not run for "
+                    f"sample(s) {', '.join(have)} alone.")
+        why += _tx_cell_col_hint(ca, lacking, cfg)
+    return [s["id"] for s in lacking], why
+
+
+def plan_cell_analyses(grp, sge_root, cfg, fic_dir, default_model_id, multi, report=True):
     """Write per-cell-analysis role lists; return the analyses that have inputs, each
     tagged with the sample ids that contribute (`sids`).
 
@@ -2939,25 +3636,59 @@ def plan_cell_analyses(grp, sge_root, cfg, fic_dir, default_model_id, multi):
     jointly decoded) — it is skipped here for multi and handled in the image stage. A
     `lists` override does not change that routing: such an analysis is per-sample by
     nature, so a joint list belongs on one of the jointly decoded analyses instead.
+
+    `report` is off when the cells stage is not part of this run (--only/--skip): what is
+    skipped or only partly covered is then not this run's business. Errors still stop it.
     """
-    active = []
+    active, skipped = [], []
+    user = cfg.get("_user_cell_analyses", {})   # the analyses --config names (see build_config)
+    models = [m["model_id"] for m in resolved_models(cfg["ficture"])[0]]
     for ca in cfg.get("cell_analyses", []):
         if multi and ca.get("multi_import"):
+            own = [k for k in ("name", "alias", "lists", "extra_flags", "model_id") if k in user.get(ca["id"], {})]
+            if own and report:
+                say_once(cfg, f"WARNING: cell analysis '{ca['id']}' is imported per sample in a joint "
+                              f"run (multi_import: {ca['multi_import']}), and that import does not read "
+                              f"its {', '.join(own)} from --config. Put them on a jointly decoded "
+                              f"analysis instead.")
             continue
+        if "model_id" in ca and ca["model_id"] not in models:
+            sys.exit(f"ERROR: cell analysis '{ca['id']}': model_id '{ca['model_id']}' is not a model "
+                     f"of this run (models: {', '.join(models) or 'none'}).")
         meta = None
-        meta_spec = cell_metadata_spec(ca)
+        meta_spec = cell_metadata_spec(ca, cfg)
         if meta_spec:
             # The clusters list converted from the table is this analysis's explicit
             # list: it satisfies a `clusters` requirement and replaces any other source.
             ca = {**ca, "lists": {**explicit_lists(ca),
                                   "clusters": os.path.join(sge_root, f"in_clusters.{ca['id']}.tsv")}}
-        contributing, list_roles = _resolve_cell_inputs(ca, samples_for_analysis(ca, grp), cfg)
+        view = samples_for_analysis(ca, grp)
+        contributing, list_roles = _resolve_cell_inputs(ca, view, cfg)
         if contributing is None:
+            lacking, why = _no_cell_input_reason(ca, view, cfg)
+            if meta_spec:
+                # Asked for by name in the config: never drop it without a word.
+                sys.exit(f"ERROR: cell analysis '{ca['id']}' (metadata) cannot run: sample(s) "
+                         f"{', '.join(lacking)}{why}")
+            skipped.append((ca, lacking, why))
             continue
+        if ca.get("generic_cell") and "mex" not in list_roles:
+            check_generic_cell_column(grp, cfg)
+        if len(contributing) < len(grp) and report:
+            left_out = [s for s in view if s not in contributing]
+            # (queued per cause, so analyses sharing their inputs are named on one line)
+            say_for(cfg, f"WARNING: sample(s) {', '.join(s['id'] for s in left_out)} get no cell layer "
+                         f"from cell analysis ",
+                    f"'{ca['id']}'" + (" (their labels in its metadata table are not used)" if meta_spec else ""),
+                    f", which cover(s) sample(s) {', '.join(s['id'] for s in contributing)} only: they do "
+                    f"not supply the per-cell input needed: {_cell_input_need(ca, cfg)}."
+                    + _tx_cell_col_hint(ca, left_out, cfg, run_wide=True))
         if meta_spec:
             # Every sample of the group, not only the contributing ones:
-            # run_ficture2_multi_cells decodes all samples of the fic dir.
-            meta = convert_cell_metadata(ca["id"], meta_spec, [s["id"] for s in grp], cfg, sge_root)
+            # run_ficture2_multi_cells decodes all samples of the fic dir. Rows without a
+            # label are reported for the contributing samples only: the others' are unused.
+            meta = convert_cell_metadata(ca["id"], meta_spec, [s["id"] for s in grp], cfg, sge_root,
+                                         report_sids=[s["id"] for s in contributing])
         bnd = cfg.get("roles", {}).get("boundaries", {})
         explicit = explicit_lists(ca)
         list_files = {}
@@ -3015,6 +3746,42 @@ def plan_cell_analyses(grp, sge_root, cfg, fic_dir, default_model_id, multi):
                        "name": ca.get("name"), "alias": alias,
                        "deps": meta["deps"] if meta else [],
                        "cmd": cmd_cells(ca, list_files, fic_dir, model_path, cfg, fit_width, meta)})
+    # Every analysis that does not run is reported, with one exception: a platform-profile
+    # analysis whose optional input is simply absent while another analysis runs (e.g.
+    # Xenium's `xeniumranger` on a bundle without Ranger clusters) is not something this run
+    # asked for. A run left without any cell-level analysis is rarely intended, so there
+    # the profile's own count too.
+    if not report or not skipped:
+        return active
+    if not active:
+        # One line for the whole cause: the first skipped analysis (the platform's main one)
+        # with its reason in full, the rest with the roles they need.
+        ca0, lacking, why = skipped[0]
+        if len(skipped) > 1:
+            also = {}
+            for ca, _, _ in skipped[1:]:
+                also.setdefault(_cell_input_need(ca), []).append(f"'{ca['id']}'")
+            why += " Also skipped: " + "; ".join(
+                f"cell analysis {', '.join(ids)}" + ("" if need == "none declared" else f" (needs {need})")
+                for need, ids in also.items()) + "."
+        if cfg.get("out_root") and len(cfg.get("_all_sids", [])) > 1:
+            # Each --out-root sample is a run of its own: say whose output this is about, as
+            # another sample of the same command may well get its cell analysis.
+            head, tail = ("WARNING: no cell-level analysis is planned for sample(s) ",
+                          f", each of which is analysed on its own under --out-root (cell analysis "
+                          f"'{ca0['id']}' skipped): they{why}")
+        else:
+            head, tail = (f"WARNING: no cell-level analysis is planned (cell analysis '{ca0['id']}' "
+                          f"skipped): sample(s) ", why)
+        for sid in lacking:
+            say_for(cfg, head, sid, tail)
+        return active
+    others = ", ".join(c["id"] for c in active)
+    for ca, lacking, why in skipped:
+        if ca["id"] in user:
+            for sid in lacking:
+                say_for(cfg, f"WARNING: cell analysis '{ca['id']}' (from --config) is not run: sample(s) ",
+                        sid, f"{why} The other cell analyses ({others}) still run.")
     return active
 
 
@@ -3030,8 +3797,8 @@ def parse_arguments(_args):
     r = p.add_argument_group("Run Options")
     r.add_argument("--dry-run", action="store_true", help="Write the Makefile and print commands without executing")
     r.add_argument("--restart", action="store_true", help="Ignore existing outputs and rebuild (make -B)")
-    r.add_argument("-j", "--n-jobs", type=int, default=1, help="Parallel jobs (default: 1)")
-    r.add_argument("--threads", type=int, default=4, help="Threads per job (default: 4)")
+    r.add_argument("-j", "--n-jobs", type=int, default=None, help="Parallel jobs (default: 1)")
+    r.add_argument("--threads", type=int, default=None, help="Threads per job (default: 4)")
     r.add_argument("--max-ram-gb", type=float, default=None,
                    help="Best-effort RAM target (decimal GB) for each punkst pixel-decode job (passed to "
                         "run_ficture2_multi and run_ficture2_multi_cells; default: their own, 64; 0 disables) "
@@ -3128,7 +3895,9 @@ def parse_arguments(_args):
     c.add_argument("--colname-transcript-feature", type=str, default=None, help="Gene/feature column name in --raw-transcript")
     c.add_argument("--colname-transcript-count", type=str, default=None, help="Count column name in --raw-transcript (default: none, count of 1 per row)")
     c.add_argument("--colname-transcript-cell", type=str, default=None,
-                   help="Cell-id column name already present in the raw transcript CSV (rare). Carries the column "
+                   help="Cell-id column name already present in the raw transcript CSV. Picked up automatically on "
+                        "MERFISH when every raw transcript has a cell_id column and no boundaries or cell-by-gene "
+                        "matrix are given ('none' turns that off). Carries the column "
                         "through ingest to transcript column 5 and runs cell analysis from it, skipping "
                         "spatula tsv-add-cell-id. A cellxgene MEX, if present, still drives clustering.")
     c.add_argument("--colname-xy-cell", type=str, default=None, help="Cell-id column name in --in-cell-xy (use '' for an unnamed pandas-index first column)")
@@ -3313,7 +4082,7 @@ def parse_arguments(_args):
     pub.add_argument("--anno-model", type=str, default=None,
                      help=f"AI annotation model (default: {ANNO_DEFAULTS[False]['model']}; "
                           f"{ANNO_DEFAULTS[True]['model']} with --anno-deep)")
-    pub.add_argument("--anno-effort", type=str, default="high",
+    pub.add_argument("--anno-effort", type=str, default=None,
                      help="--anno-deep: reasoning effort (low, medium, high, xhigh, max; default: high)")
     pub.add_argument("--anno-threads", type=int, default=10, help="AI annotation threads (default: 10)")
     # S3 upload
@@ -3330,16 +4099,22 @@ def parse_arguments(_args):
 
 def run_together(_args):
     args = parse_arguments(_args)
-    cfg = build_config(args)
+    reset_messages()
+    try:
+        cfg = build_config(args)
+        plan_and_run(args, cfg)
+    finally:
+        flush_messages()   # whatever is still queued, also ahead of an ERROR exit
 
+
+def plan_and_run(args, cfg):
     # Publish is opt-in per action. Each action requires its mandatory inputs.
     if args.anno_deep:
         args.anno = True
         if not args.organism:
             sys.exit("ERROR: --anno-deep requires --organism (no default).")
         if not args.tissue:
-            missing = [str(raw.get("id") or raw.get("in_dir") or raw.get("in_prefix") or i)
-                       for i, raw in enumerate(cfg["_raw_samples"]) if not raw.get("tissue")]
+            missing = [sample_label(raw, cfg) for raw in cfg["_raw_samples"] if not raw.get("tissue")]
             if missing:
                 sys.exit("ERROR: --anno-deep needs a tissue for every sample: pass --tissue, or give each sample a "
                          "`tissue` (sample sheet column or JSON sample key). Missing for: " + ", ".join(missing))
@@ -3348,6 +4123,28 @@ def run_together(_args):
     if args.redo_anno and not (args.anno and stage_selected(args, "anno")):
         sys.exit("ERROR: --redo-anno re-runs the annotation, so it needs --anno or --anno-deep, and the "
                  "anno stage must not be excluded by --only/--skip.")
+    # Options of an action that was not asked for. A value equal to its default cannot be
+    # told from an unset flag, and is not reported.
+    defaults = parse_arguments([])
+
+    def given(*names):
+        return [f"--{n.replace('_', '-')}" for n in names if getattr(args, n) != getattr(defaults, n)]
+    unused = []
+    if not args.anno:
+        unused.append((given("tissue", "organism", "anno_api_type", "anno_model", "anno_effort",
+                             "anno_threads"), "--anno or --anno-deep"))
+    elif not args.anno_deep:
+        unused.append((given("anno_effort"), "--anno-deep"))
+    if not args.s3_upload:
+        unused.append((given("collection", "batch", "s3_prefix", "aws"), "--s3-upload"))
+    for flags, needs in unused:
+        if flags:
+            print(f"WARNING: {', '.join(flags)} {'has' if len(flags) == 1 else 'have'} no effect "
+                  f"without {needs}.", file=sys.stderr)
+    for stage, flag, on in (("anno", "--anno or --anno-deep", args.anno), ("upload", "--s3-upload", args.s3_upload)):
+        if stage in (parse_stages(args.only, "--only") or set()) and not on:
+            print(f"WARNING: --only names the '{stage}' stage, but {flag} is not given, so that "
+                  f"stage does nothing.", file=sys.stderr)
     if args.s3_jobs is not None:
         print("WARNING: --s3-jobs is deprecated and ignored (uploads use `aws s3 sync`).", file=sys.stderr)
     # Collection defaults to the run id, matching the <multi_id>-<sample_id>
@@ -3369,6 +4166,32 @@ def run_together(_args):
         args.batch = datetime.date.today().strftime("%Y_%m")
 
     samples = [resolve_sample(raw, cfg) for raw in cfg["_raw_samples"]]
+    sids = [s["id"] for s in samples]
+    dup = sorted({sid for sid in sids if sids.count(sid) > 1})
+    if dup:
+        sys.exit(f"ERROR: sample id(s) {', '.join(dup)} are used by more than one sample; ids must "
+                 f"be unique. An id that is not given is taken from the in_dir / in_prefix "
+                 f"basename: give each sample an 'id'.")
+    stray = sorted({str(t) for t in (row.get("sample") or row.get("sample_id") or "*" for row in cfg["_image_rows"])
+                    if t != "*" and t not in sids})
+    if stray:
+        print(f"WARNING: --images/--image row(s) name sample(s) {', '.join(stray)}, which are not in "
+              f"this run (samples: {', '.join(sids)}); those images are not imported."
+              + (f" A single-sample --out-dir run names its sample '{DEFAULT_SAMPLE_ID}' unless --id "
+                 f"is given." if sids == [DEFAULT_SAMPLE_ID] else ""), file=sys.stderr)
+    if not args.anno:
+        own = [f"{s['id']}={s['tissue']}" for s in samples if s.get("tissue")]
+        if own:
+            print(f"NOTE: the samples' own 'tissue' values ({', '.join(own)}) are read by --anno-deep "
+                  f"only; this run does not annotate (no --anno / --anno-deep), so they are not used.",
+                  file=sys.stderr)
+    elif not args.anno_deep:
+        own = [f"{s['id']}={s['tissue']}" for s in samples if s.get("tissue") and s["tissue"] != args.tissue]
+        if own:
+            print(f"WARNING: the samples' own 'tissue' values ({', '.join(own)}) are read by "
+                  f"--anno-deep only; --anno annotates every sample as --tissue '{args.tissue}'.",
+                  file=sys.stderr)
+    autodetect_transcript_cell_column(samples, cfg)
     # Only a run that ingests reads the raw sources; a resume that skips ingest reuses the
     # transcripts already under <out_dir>/tsv, whose raw inputs may since have moved.
     if stage_selected(args, "ingest"):
@@ -3380,6 +4203,15 @@ def run_together(_args):
 
     mm = minimake()
     add_targets(mm, samples, cfg, args)
+    for role, flag in cfg["_colname_flags"].items():
+        listed = any(role in explicit_lists(ca) for ca in cfg.get("cell_analyses", []))
+        if any(s["roles"].get(role) for s in samples) or (role == "xy" and listed):
+            continue   # --xy-colname-* apply to an xy list too (cmd_cells)
+        print(f"WARNING: {flag} has no effect: no sample has a '{role}' file."
+              + (" (They are not applied to the files of a boundaries list, --list-boundaries / "
+                 "lists.boundaries: they name the columns read when molecules are assigned to "
+                 "cells from a sample's own boundaries file.)" if listed else ""), file=sys.stderr)
+    flush_messages(cfg)
     if not mm.targets:
         sys.exit("ERROR: no targets generated. Check --only/--skip and your configuration.")
 
@@ -3390,14 +4222,16 @@ def run_together(_args):
         mm.targets[tgt] = ([s for s in srcs if s in valid], cmds)
 
     resolved = {k: v for k, v in cfg.items() if not k.startswith("_")}
-    resolved["samples"] = samples
+    # (without the planning-only keys of the image specs, e.g. `_given`)
+    resolved["samples"] = [{**s, "images": [{k: v for k, v in im.items() if not k.startswith("_")}
+                                            for im in s.get("images", [])]} for s in samples]
     with open(os.path.join(anchor, "run_together.resolved.json"), "w") as f:
         json.dump(resolved, f, indent=2, default=str)
 
     make_f = os.path.join(anchor, args.makefn)
     mm.write_makefile(make_f)
     print(f"Wrote master Makefile: {make_f}", flush=True)
-    execute_makefile(make_f, dry_run=args.dry_run, restart=args.restart, n_jobs=args.n_jobs)
+    execute_makefile(make_f, dry_run=args.dry_run, restart=args.restart, n_jobs=args.n_jobs or 1)
 
 
 if __name__ == "__main__":

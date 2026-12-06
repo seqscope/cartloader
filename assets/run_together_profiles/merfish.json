@@ -3,6 +3,7 @@
   "ingest": {
     "sge_platform": "vizgen_merscope",
     "assign_cell_id": true,
+    "csv_colname_cell_auto": "cell_id",
     "raw_input_flag": "--in-csv",
     "autodetect": [
       { "file": "detected_transcripts.csv.gz", "flag": "--in-csv" },
