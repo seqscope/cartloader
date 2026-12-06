@@ -561,6 +561,17 @@ def register_gdalwarp_stage(
 
     return warped_f
 
+def geotiff2pmtiles_limit_flags(threads=None, max_ram_gb=None) -> str:
+    """geotiff2pmtiles flags capping workers (--concurrency) and the tile-store memory
+    (--mem-limit, in MB), each with a trailing space; empty when the value is unset or 0."""
+    flags = ""
+    if threads:
+        flags += f"--concurrency {int(threads)} "
+    if max_ram_gb:
+        flags += f"--mem-limit {max(1, int(float(max_ram_gb) * 1024))} "
+    return flags
+
+
 def register_geotiff2pmtiles_stage(
     mm: minimake,
     args,
@@ -582,6 +593,15 @@ def register_geotiff2pmtiles_stage(
         rescale += f"--rescale {args.rescale} "
     if getattr(args, "rescale_range", None):
         rescale += f"--rescale-range {args.rescale_range} "
+    # Pixels with all bands equal to --nodata are written transparent.
+    if getattr(args, "nodata", None) is not None:
+        rescale += f"--nodata {args.nodata} "
+
+    # Resource caps. Left alone, geotiff2pmtiles starts one worker per core and lets its
+    # tile store grow to ~90% of RAM before spilling to disk, so several image jobs under
+    # make -j can exhaust a shared node. --mem-limit is in MB and bounds the tile store
+    # only (not the whole process).
+    limits = geotiff2pmtiles_limit_flags(getattr(args, "threads", None), getattr(args, "max_ram_gb", None))
 
     cmds = cmd_separator([], f"Converting from geotiff to pmtiles: {src_tif}")
     # geotiff2pmtiles derives its zoom range from the CRS, and on an input that has none it
@@ -593,7 +613,7 @@ def register_geotiff2pmtiles_stage(
         f"Re-run with --georeference plus a --georef-* mode (use --georef-detect gtiff to keep "
         f"an existing geotransform and only assign the CRS).' >&2; exit 1; fi"
     )
-    cmds.append(f"'{args.geotiff2pmtiles}' --format {args.tile_format} --min-zoom {args.min_zoom} " + (f"--max-zoom {args.max_zoom} " if args.max_zoom is not None else "") + rescale + f"{src_tif} {pmtiles_f}")
+    cmds.append(f"'{args.geotiff2pmtiles}' --format {args.tile_format} --min-zoom {args.min_zoom} " + (f"--max-zoom {args.max_zoom} " if args.max_zoom is not None else "") + rescale + limits + f"{src_tif} {pmtiles_f}")
     mm.add_target(pmtiles_f, [src_tif], cmds)
 
     return pmtiles_f

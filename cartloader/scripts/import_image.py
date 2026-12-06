@@ -80,6 +80,8 @@ def parse_arguments(_args):
                                   'Use "linear" with --rescale-range.')
     aux_params2.add_argument('--rescale-range', type=str, default=None,
                              help='Input value range "min,max" for --rescale (required for 16-bit data; e.g. "0,65535").')
+    aux_params2.add_argument('--threads', type=int, default=None, help="Number of geotiff2pmtiles workers, passed as --concurrency (default: the binary's own default, one per core)")
+    aux_params2.add_argument('--max-ram-gb', type=float, default=None, help="Memory cap in GB for the geotiff2pmtiles tile store before it spills to disk, passed as --mem-limit <GB*1024> MB (default: the binary's own default, ~90%% of RAM)")
     aux_params2.add_argument('--gdal-only', action='store_true', default=False, help='If set, only run gdal_translate to convert a georeferenced GeoTIFF to PMTileswithout using geotiff2pmtiles')
 
     aux_params3 = parser.add_argument_group("Auxiliary parameters for --georeference", "Pick one of the following three ways to provide georeferencing bounds")
@@ -111,7 +113,7 @@ def parse_arguments(_args):
 
 aux_image_arg={
     "ome2png": ["page", "level", "series", "upper_thres_quantile", "upper_thres_intensity", "lower_thres_quantile", "lower_thres_intensity", "transparent_below", "colorize", "high_memory", "shrink_factor", "px_per_um_x", "px_per_um_y", "offset_px_x", "offset_px_y"],
-    "png2pmtiles": ["srs", "mono", "rgba", "resample", "blocksize", "pmtiles", "gdaladdo", "gdal_only", "min_zoom", "max_zoom", "tile_format", "geotiff2pmtiles", "rescale", "rescale_range"],
+    "png2pmtiles": ["srs", "mono", "rgba", "resample", "blocksize", "pmtiles", "gdaladdo", "gdal_only", "min_zoom", "max_zoom", "tile_format", "geotiff2pmtiles", "rescale", "rescale_range", "threads", "max_ram_gb"],
     "georeference": ["georef_pixel_tsv", "georef_bounds_tsv", "georef_bounds", "srs"],
     "orientate": ["gdalinfo"]
 }

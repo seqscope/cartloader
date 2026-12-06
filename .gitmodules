@@ -20,6 +20,7 @@
 [submodule "submodules/punkst"]
 	path = submodules/punkst
 	url = https://github.com/Yichen-Si/punkst
+	branch = test
 [submodule "submodules/pmpoint"]
 	path = submodules/pmpoint
 	url = https://github.com/seqscope/pmpoint

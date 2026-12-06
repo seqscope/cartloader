@@ -137,6 +137,14 @@ def scheck_app(app_cmd):
         )
         sys.exit(1)
 
+def sort_cmd(sort_bin, tmp_dir):
+    """Return the sort command `sort_bin` with `-T tmp_dir` appended, so that sort spills
+    its temporary files there instead of the system /tmp. Left unchanged when `sort_bin`
+    already names a temporary directory (-T or --temporary-directory)."""
+    if any(t.startswith("-T") or t.startswith("--temporary-directory") for t in sort_bin.split()[1:]):
+        return sort_bin
+    return f"{sort_bin} -T {shlex.quote(tmp_dir)}"
+
 def scheck_file(file_path):
     if not (os.path.isfile(file_path) or os.path.islink(file_path)):
         print(f"Input file not found: {file_path}")
