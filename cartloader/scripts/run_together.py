@@ -2963,7 +2963,7 @@ def add_targets(mm, samples, cfg, args):
             for (s, cart_dir, bp) in sample_ctx:
                 up_flag = os.path.join(mkdir, f"upload.{s['id']}.done")
                 # (and on the packaged cell fit, whose PMTiles it uploads)
-                mm.add_target(up_flag, [anno_prereq.get(s["id"], bp)] + [cart_fit_flags[s["id"]]] * (s["id"] in cart_fit_flags),
+                mm.add_target(up_flag, [anno_prereq.get(s["id"], bp)] + ([cart_fit_flags[s["id"]]] if s["id"] in cart_fit_flags else []),
                               [cmd_upload(cart_dir, args, args.batch), f"touch {up_flag}"])
                 upload_flags.append(up_flag)
             # joint run: also upload multi-catalog.yaml + shared files to the parent dir
