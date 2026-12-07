@@ -276,15 +276,35 @@ def make_direct_pmtiles_pyramid_cmd(args, ficture2bin, out_dir, index_tsv, n_job
         # so build <tmp>/pyramid_<stem>/<stem>.pmtiles and move it over the input
         'tmpd="$TMP_DIR/pyramid_${stem}"; '
         'out="$tmpd/$stem.pmtiles"; '
-        'mkdir -p "$tmpd" && '
+        # A failure must fail the recipe: exit 255 also makes xargs stop and return
+        # non-zero. (An earlier `... && rmdir ... || true` swallowed a failed or killed
+        # build-pyramid, leaving the max-zoom-only archive in place and deployed.)
+        'fail() { echo "ERROR: build-pyramid failed for $src: $1 (temporary files, if any, are in $tmpd)" >&2; exit 255; }; '
+        'mkdir -p "$tmpd" || fail "cannot create $tmpd"; '
         '"$PUNKST" build-pyramid --point-in "$src" --out "$out" '
         f"--min-zoom {args.point_min_zoom} "
         f"--max-tile-bytes {args.max_point_tile_bytes} "
         f"--max-tile-features {args.max_point_feature_counts} "
         f"--scale-factor-compression {args.pmpoint_compression_scale} "
-        f"--threads {args.threads} && "
+        f"--threads {args.threads} || fail \"punkst exited with status $?\"; "
         # nothing is written when the input already reaches --min-zoom
-        'if [ -f "$out" ]; then mv "$out" "$src"; fi && '
-        'rmdir "$tmpd" 2>/dev/null || true'
+        'if [ -f "$out" ]; then mv "$out" "$src" || fail "cannot replace the archive"; fi; '
+        # the archive must now reach --min-zoom, whatever punkst reported
+        f'python3 -c "from cartloader.utils.ficture2_helper_patch import check_pmtiles_min_zoom; '
+        f'import sys; check_pmtiles_min_zoom(sys.argv[1], {args.point_min_zoom})" "$src" || fail "the archive has no lower zoom levels"; '
+        'rmdir "$tmpd" 2>/dev/null; exit 0'
         "'"
     )
+
+
+def check_pmtiles_min_zoom(path, min_zoom):
+    """Exit with an error unless the PMTiles v3 archive at `path` starts at zoom `min_zoom`
+    or lower (header bytes 100 and 101 hold the minimum and maximum zoom)."""
+    with open(path, "rb") as f:
+        hdr = f.read(127)
+    if len(hdr) < 127 or hdr[:7] != b"PMTiles" or hdr[7] != 3:
+        sys.exit(f"ERROR: {path} is not a PMTiles v3 archive")
+    lo, hi = hdr[100], hdr[101]
+    if lo > min_zoom:
+        sys.exit(f"ERROR: {path} holds zoom {lo} to {hi} only; the pyramid down to zoom "
+                 f"{min_zoom} was not built")
