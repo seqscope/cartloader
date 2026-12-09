@@ -277,6 +277,8 @@ Ingest filters (and the two coordinate options below) are ignored, with a warnin
 | Parameter | Description |
 |-----------|-------------|
 | `--bin-count` | Number of gene bins for the point PMTiles layers (`cartload.bin_count`; `500` in every built-in profile). |
+| `--max-point-tile-bytes` | Maximum size in bytes of each tile of the molecule (point) PMTiles (`cartload.max_point_tile_bytes`; default: `run_cartload2`'s own, `1000000`). Applies to every backend. A tile over the limit has points dropped, so a higher value keeps more molecules visible when zoomed out, in larger tiles: `pmpoint` and `ficture2` thin only the zoomed-out levels and keep every molecule at full zoom, while tippecanoe applies the limit at every zoom level. Only the molecule layers (`genes_all`, `genes_bin*`) are affected. On an already packaged output a new value takes effect only with `--restart --only cartload`, followed by a normal re-run for the later stages. |
+| `--max-point-feature-counts` | Maximum number of points in each tile of the molecule (point) PMTiles (`cartload.max_point_feature_counts`; default: `run_cartload2`'s own, `100000`). Same scope as `--max-point-tile-bytes`. |
 | `--pmtiles-pmpoint` | Build the molecule (point) PMTiles with `pmpoint` (`cartload.pmtiles: "pmpoint"`; the default). |
 | `--pmtiles-tippecanoe` | Build the molecule (point) PMTiles with tippecanoe (`cartload.pmtiles: "tippecanoe"`). |
 | `--pmtiles-ficture2` | Build the molecule (point), hexagon, and cell-boundary PMTiles with punkst (FICTURE2) alone, without `pmpoint` or `spatula` (`cartload.pmtiles: "ficture2"`). Cell-centroid and UMAP layers still use tippecanoe. See [`run_cartload2`](./run_cartload2.md#layers-built-with-pmtiles-ficture2) for how the output differs. |

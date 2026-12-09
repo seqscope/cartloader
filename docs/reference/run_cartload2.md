@@ -107,7 +107,7 @@ Provide the SGE through `--fic-dir` (recommended) or `--sge-dir` (see the warnin
     * `--out-fic-assets` (str): Output FICTURE assets JSON/YAML under `--out-dir` (default: `ficture_assets.json`).
     * `--out-catalog` (str): Output catalog YAML under `--out-dir` (default: `catalog.yaml`).
     * `--out-molecules-id` (str): Base name of the molecule PMTiles files (default: `genes`).
-    * `--max-ram-gb` (float): Best-effort RAM target in decimal GB, passed to every punkst `tile-op` command as `--max-ram-gb`. It is not a hard limit and applies per `tile-op` job. Unset or `0` leaves `tile-op` without a target.
+    * `--max-ram-gb` (float): Best-effort RAM target in decimal GB, passed as `--max-ram-gb` to every punkst `tile-op` command and, with `--pmtiles-ficture2`, to every point `build-pyramid` command. It is not a hard limit and applies per job; up to `--n-jobs` pyramid jobs run at once. Unset or `0` leaves them without a target. `build-pyramid` accepts the option from punkst commit `77c32db` (2026-12-01); with an older binary the pyramid step prints a warning and runs without the target.
     * `--tmp-dir` (str): Temporary directory (default: `<out-dir>/tmp`). It is also passed to punkst `tile-op` as `--temp-dir`. `tile-op` spills roughly as much as the PMTiles it writes, so this needs room on large inputs.
     * `--keep-intermediate-files` (flag): Keep intermediate files.
 

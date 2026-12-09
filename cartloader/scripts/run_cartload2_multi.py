@@ -14,6 +14,7 @@ aux_args = {
         "in_fic_params", "out_fic_assets", "out_catalog",
         "rename_x", "rename_y", "colname_feature", "colname_count",
         "out_molecules_id", "max_join_dist_um", "join_tile_size", "bin_count",
+        "max_point_tile_bytes", "max_point_feature_counts",
         "preserve_point_density_thres",
         "umap_colname_factor", "umap_colname_x", "umap_colname_y", "umap_min_zoom", "umap_max_zoom",
         "sge_scale", "pmtiles_pmpoint", "pmtiles_tippecanoe", "tile_format", "tile_format_pmpoint", "pmtiles_ficture2",
@@ -40,7 +41,7 @@ def parse_arguments(_args):
     run_params.add_argument('--makefn', type=str, default="run_cartload2_multi.mk", help='Name of the generated Makefile')
     run_params.add_argument('-j', '--n-jobs', type=int, default=1, help='Parallel jobs, applied to both samples (outer) and each per-sample run_cartload2 (inner, e.g. parallel bins in run_tsv2pmtiles); lower it if this oversubscribes (default: 1)')
     run_params.add_argument('--threads', type=int, default=None, help='Threads per job (forwarded to run_cartload2)')
-    run_params.add_argument('--max-ram-gb', type=float, default=None, help='Best-effort RAM target (decimal GB) for each punkst tile-op job (forwarded to run_cartload2). Not a hard limit; with -j N several tile-op jobs may run at once. Unset or 0 leaves tile-op without a target')
+    run_params.add_argument('--max-ram-gb', type=float, default=None, help='Best-effort RAM target (decimal GB) for each punkst tile-op job and, with --pmtiles-ficture2, each point build-pyramid job (forwarded to run_cartload2). Not a hard limit; with -j N several jobs may run at once. Unset or 0 leaves them without a target')
     run_params.add_argument('--log', action='store_true', default=False, help='Write logs to a file under the output directory')
     run_params.add_argument('--log-suffix', type=str, default=None, help='Suffix for the log filename')
 
@@ -65,6 +66,8 @@ def parse_arguments(_args):
     aux_params.add_argument('--max-join-dist-um', type=float, help='Max distance (µm) to associate molecules with pixels')
     aux_params.add_argument('--join-tile-size', type=float, help='Tile size (µm) when joining molecules with pixels')
     aux_params.add_argument('--bin-count', type=int, help='Number of bins when splitting input molecules')
+    aux_params.add_argument('--max-point-tile-bytes', type=int, help='Maximum tile size of points in bytes for the molecule PMTiles (run_cartload2 default: 1000000)')
+    aux_params.add_argument('--max-point-feature-counts', type=int, help='Maximum features of points per tile for the molecule PMTiles (run_cartload2 default: 100000)')
     aux_params.add_argument('--preserve-point-density-thres', type=int, help='Tippecanoe point-density preservation threshold')
     aux_params.add_argument('--sge-scale', type=int, help='Scale factor from input coordinates to output pixels')
     aux_params.add_argument('--pmtiles-pmpoint', action='store_true', default=False, help='Use pmpoint/MLT instead of tippecanoe for point PMTiles')

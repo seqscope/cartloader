@@ -262,10 +262,12 @@ def make_direct_pmtiles_pyramid_cmd(args, ficture2bin, out_dir, index_tsv, n_job
     tmp_dir_q = shlex.quote(args.tmp_dir)
     punkst_q = shlex.quote(ficture2bin)
     xargs_opt = "-S 65536" if sys.platform == "darwin" else ""
+    # Same best-effort RAM target as tile-op, per build-pyramid job (n_jobs run at once)
+    max_ram_gb = getattr(args, "max_ram_gb", None) or ""
 
     return (
         # Export python variables to bash environment variables to avoid nested quote issues
-        f"export OUT_DIR={out_dir_q} TMP_DIR={tmp_dir_q} PUNKST={punkst_q}; "
+        f"export OUT_DIR={out_dir_q} TMP_DIR={tmp_dir_q} PUNKST={punkst_q} PYR_MAX_RAM_GB={max_ram_gb}; "
         f"tail -n +2 {index_q} | cut -f4 | "
         # {{}} escapes the brackets in Python's f-string so xargs sees {}
         f"xargs -P {n_jobs} {xargs_opt} -I {{}} bash -c '"
@@ -281,7 +283,14 @@ def make_direct_pmtiles_pyramid_cmd(args, ficture2bin, out_dir, index_tsv, n_job
         # build-pyramid, leaving the max-zoom-only archive in place and deployed.)
         'fail() { echo "ERROR: build-pyramid failed for $src: $1 (temporary files, if any, are in $tmpd)" >&2; exit 255; }; '
         'mkdir -p "$tmpd" || fail "cannot create $tmpd"; '
-        '"$PUNKST" build-pyramid --point-in "$src" --out "$out" '
+        # --max-ram-gb exists in build-pyramid from punkst 77c32db (2026-12-01); an older
+        # binary rejects it, so say that the target is not applied instead of failing
+        'ram=""; '
+        'if [ -n "$PYR_MAX_RAM_GB" ]; then '
+        'if "$PUNKST" build-pyramid --help 2>&1 | grep -q -e "--max-ram-gb"; then ram="--max-ram-gb $PYR_MAX_RAM_GB"; '
+        'else echo "WARNING: this punkst build-pyramid has no --max-ram-gb, so the pyramid of $src is built without a RAM target; update punkst to apply it" >&2; fi; '
+        'fi; '
+        '"$PUNKST" build-pyramid $ram --point-in "$src" --out "$out" '
         f"--min-zoom {args.point_min_zoom} "
         f"--max-tile-bytes {args.max_point_tile_bytes} "
         f"--max-tile-features {args.max_point_feature_counts} "

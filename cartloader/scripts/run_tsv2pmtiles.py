@@ -50,8 +50,8 @@ def parse_arguments(_args):
     conv_params = parser.add_argument_group("Parameters for pmtiles conversion")
     conv_params.add_argument('--min-zoom', type=int, default=10, help='Minimum zoom level')
     conv_params.add_argument('--max-zoom', type=int, default=18, help='Maximum zoom level')
-    conv_params.add_argument('--max-tile-bytes', type=int, default=1000000, help='Maximum bytes for each tile in PMTiles (default: 1000000)')
-    conv_params.add_argument('--max-feature-counts', type=int, default=100000, help='Max feature limits per tile in PMTiles (default: 100000)')
+    conv_params.add_argument('--max-tile-bytes', type=int, default=3000000, help='Maximum bytes for each tile in PMTiles (default: 3000000)')
+    conv_params.add_argument('--max-feature-counts', type=int, default=300000, help='Max feature limits per tile in PMTiles (default: 300000)')
     conv_params.add_argument('--preserve-point-density-thres', type=int, default=1024, help='Threshold for preserving point density in PMTiles')
 
     run_params = parser.add_argument_group("Run Options", "Run options for FICTURE commands")

@@ -26,7 +26,7 @@ def parse_arguments(_args):
     run_params.add_argument('--makefn', type=str, default="run_cartload2.mk", help='Name of the generated Makefile (default: run_cartload2.mk)')
     run_params.add_argument('--n-jobs', type=int, default=1, help='Number of parallel jobs to run (default: 1)')
     run_params.add_argument('--threads', type=int, default=4, help='Maximum number of threads per job for tippecanoe (default: 4)')
-    run_params.add_argument('--max-ram-gb', type=float, default=None, help='Best-effort RAM target (decimal GB) passed to every punkst tile-op command as --max-ram-gb; not a hard limit, applies per tile-op job. Unset or 0 leaves tile-op without a target (default: none)')
+    run_params.add_argument('--max-ram-gb', type=float, default=None, help='Best-effort RAM target (decimal GB) passed as --max-ram-gb to every punkst tile-op command and, with --pmtiles-ficture2, to every point build-pyramid command; not a hard limit, applies per job (up to --n-jobs pyramid jobs run at once). Unset or 0 leaves them without a target (default: none)')
     run_params.add_argument('--log', action='store_true', default=False, help='Write logs to a file under the output directory')
     run_params.add_argument('--log-suffix', type=str, default=".log", help='Suffix for the log filename; final path is <out_dir>_cartload<suffix> (default: .log)')
 

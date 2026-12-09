@@ -142,7 +142,8 @@ KNOWN_SUBKEYS = {
         "csv_colnames_others", "cellxgene_blank_prefix", "jitter_xy", "extra_flags",
     }),
     "cartload": frozenset({"pmtiles", "tile_format", "use_pmpoint", "sge_scale", "bin_count",
-                          "bin_pmtiles_from_joined"}),
+                          "bin_pmtiles_from_joined", "max_point_tile_bytes",
+                          "max_point_feature_counts"}),
     "resources": frozenset({"threads", "n_jobs", "max_ram_gb"}),
     "image_defaults": frozenset({
         "um_per_pixel", "um_per_pixel_json", "um_per_pixel_key", "georeferenced",
@@ -165,6 +166,17 @@ PMTILES_BACKENDS = {
     "ficture2": ["--pmtiles-ficture2"],
 }
 DEFAULT_PMTILES_BACKEND = "pmpoint"
+# Per-tile limits of the molecule (point) PMTiles (`cartload.<key>` / --<key>), passed to
+# run_cartload2 / run_cartload2_multi under the same names. They bound each tile of the
+# pyramid built by any of the backends.
+POINT_TILE_LIMITS = ("max_point_tile_bytes", "max_point_feature_counts")
+
+
+def point_tile_limit_flags(cart):
+    return [f"--{key.replace('_', '-')} {cart[key]}" for key in POINT_TILE_LIMITS
+            if cart.get(key) is not None]
+
+
 # Tile format of the molecule (point) PMTiles (`cartload.tile_format` / --tile-format).
 # pmpoint and punkst write either; tippecanoe writes MVT only.
 TILE_FORMATS = ("MVT", "MLT")
@@ -787,6 +799,14 @@ def build_config(args):
     if args.bin_count is not None:
         prof.setdefault("cartload", {})["bin_count"] = args.bin_count
     cart = legacy_pmtiles_backend(prof.setdefault("cartload", {}))
+    # Per-tile limits of the molecule (point) PMTiles; unset leaves run_cartload2's defaults.
+    for key in POINT_TILE_LIMITS:
+        if getattr(args, key) is not None:
+            cart[key] = getattr(args, key)
+        val = cart.get(key)
+        if val is not None and (isinstance(val, bool) or not isinstance(val, int) or val <= 0):
+            sys.exit(f"ERROR: cartload.{key} (--{key.replace('_', '-')}) must be a positive "
+                     f"integer; got {val!r}.")
     cli_backends = [b for b, on in (("pmpoint", args.pmtiles_pmpoint),
                                     ("tippecanoe", args.pmtiles_tippecanoe),
                                     ("ficture2", args.pmtiles_ficture2)) if on]
@@ -2133,6 +2153,7 @@ def cmd_cartload(fic_sample_dir, cart_dir, sid, cfg, cell_params, cell_fit=False
         parts.append(f"--sge-scale {cart['sge_scale']}")
     if cart.get("bin_count") is not None:
         parts.append(f"--bin-count {cart['bin_count']}")
+    parts.extend(point_tile_limit_flags(cart))
     if cell_fit:   # --cell-fit: package the fit named by the cell manifests
         parts.append("--cell-fit")
     return " ".join(parts)
@@ -2189,6 +2210,7 @@ def cmd_cartload_multi(fic_dir, cart_root, multi_id, cfg, cell_fit=False):
         parts.append(f"--sge-scale {cart['sge_scale']}")
     if cart.get("bin_count") is not None:
         parts.append(f"--bin-count {cart['bin_count']}")
+    parts.extend(point_tile_limit_flags(cart))
     if cell_fit:   # --cell-fit: package the fit named by the cell manifests
         parts.append("--cell-fit")
     return " ".join(parts)
@@ -4111,6 +4133,22 @@ def parse_arguments(_args):
                    help="Number of gene bins for the point PMTiles layers (profile default: "
                         "500 on most platforms)")
 
+    k.add_argument("--max-point-tile-bytes", type=int, default=None,
+                   help="Maximum size in bytes of each tile of the molecule (point) PMTiles "
+                        "(cartload.max_point_tile_bytes; default: run_cartload2's own, 1000000). "
+                        "Passed to run_tsv2pmtiles as --max-tile-bytes with the pmpoint and "
+                        "tippecanoe backends, and to punkst with --pmtiles-ficture2. A tile over "
+                        "the limit has points dropped, so a higher value keeps more molecules "
+                        "visible when zoomed out, in larger tiles (pmpoint and ficture2 thin only "
+                        "the zoomed-out levels and keep every molecule at full zoom; tippecanoe "
+                        "applies the limit at every zoom level). Molecule layers only. On an "
+                        "already packaged output a new value takes effect only with "
+                        "--restart --only cartload, followed by a normal re-run")
+    k.add_argument("--max-point-feature-counts", type=int, default=None,
+                   help="Maximum number of points in each tile of the molecule (point) PMTiles "
+                        "(cartload.max_point_feature_counts; default: run_cartload2's own, 100000). "
+                        "Passed to run_tsv2pmtiles as --max-feature-counts; same scope as "
+                        "--max-point-tile-bytes")
     k.add_argument("--tile-format", type=str.upper, choices=list(TILE_FORMATS), default=None,
                    help="Tile format of the molecule (point) PMTiles (cartload.tile_format; "
                         "default: MVT). MLT needs the pmpoint or ficture2 backend")
