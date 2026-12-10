@@ -45,6 +45,13 @@ Without decoded factors (e.g., a `run_ficture2_multi --prepare-only` manifest), 
 ### Cell Analysis Integration (`--in-cell-params`)
 For each cell analysis: builds cell-centroid and boundary PMTiles, copies its DE, info, pseudobulk, and heatmap files, converts its pixel image into a raster layer, and joins its decoded pixels into the molecule layers.
 
+In both cell layers `topK` is the cluster **assigned** to the cell. With `--cell-fit`, for an analysis that was run with [`run_ficture2_multi_cells --cell-fit`](./run_ficture2_multi_cells.md#cell-fit) (manifest keys `cell_fit_xy_path` and `cell_fit_path`), the layers also carry the cell's fit against the cluster pseudobulk:
+
+* `maxK`, `maxP` (cell centroids and boundaries): the **fitted** cluster, in the id space of `topK`, and its weight.
+* one property per cluster, named by the cluster id (cell centroids only): the cell's weight on that cluster, stored like the per-factor probabilities of the hexagon layers and left out when below `--hex-thres-prob`.
+
+A cell without a fit has none of these properties. `maxP` and the weights are mixture shares, not confidences; see [In the packaged cell layers](./run_ficture2_multi_cells.md#in-the-packaged-cell-layers). Without `--cell-fit` the manifest keys are ignored and the layers are built as before. With it, the fit files must exist before packaging (an analysis whose manifest names no fit is packaged without, with a warning); when they are added to a directory that is already packaged, running the same command with `--cell-fit` rebuilds `<cell-id>-cells.pmtiles` and `<cell-id>-boundaries.pmtiles` only, and `catalog.yaml` is left as it is. The tile metadata lists only the weight properties that occur in the sample, so take the set of clusters from the catalog's factor files, not from the tiles.
+
 ### Additional Assets (`--cell-assets`, `--background-assets`, `--square-assets`)
 Adds the provided assets to `catalog.yaml`; referenced files are copied into `--out-dir` when they live elsewhere.
 
@@ -100,7 +107,7 @@ Provide the SGE through `--fic-dir` (recommended) or `--sge-dir` (see the warnin
     * `--out-fic-assets` (str): Output FICTURE assets JSON/YAML under `--out-dir` (default: `ficture_assets.json`).
     * `--out-catalog` (str): Output catalog YAML under `--out-dir` (default: `catalog.yaml`).
     * `--out-molecules-id` (str): Base name of the molecule PMTiles files (default: `genes`).
-    * `--max-ram-gb` (float): Best-effort RAM target in decimal GB, passed to every punkst `tile-op` command as `--max-ram-gb`. It is not a hard limit and applies per `tile-op` job. Unset or `0` leaves `tile-op` without a target.
+    * `--max-ram-gb` (float): Best-effort RAM target in decimal GB, passed as `--max-ram-gb` to every punkst `tile-op` command and, with `--pmtiles-ficture2`, to every point `build-pyramid` command. It is not a hard limit and applies per job; up to `--n-jobs` pyramid jobs run at once. Unset or `0` leaves them without a target. `build-pyramid` accepts the option from punkst commit `77c32db` (2026-12-01); with an older binary the pyramid step prints a warning and runs without the target.
     * `--tmp-dir` (str): Temporary directory (default: `<out-dir>/tmp`). It is also passed to punkst `tile-op` as `--temp-dir`. `tile-op` spills roughly as much as the PMTiles it writes, so this needs room on large inputs.
     * `--keep-intermediate-files` (flag): Keep intermediate files.
 
@@ -128,7 +135,8 @@ Provide the SGE through `--fic-dir` (recommended) or `--sge-dir` (see the warnin
 
     * `--max-polygon-tile-bytes` (int): Maximum tile size in bytes (default: `50000000`).
     * `--max-polygon-feature-counts` (int): Maximum features per tile (default: `5000000`).
-    * `--hex-thres-prob` (float): Minimum per-factor probability stored in hexagon PMTiles (default: `0.0001`).
+    * `--hex-thres-prob` (float): Minimum per-factor probability stored in hexagon PMTiles, and with `--cell-fit` minimum per-cluster weight stored in the cell-centroid PMTiles (default: `0.0001`).
+    * `--cell-fit` (flag): Package the cell fit of the cell analyses that have one: `maxK`, `maxP` and per-cluster weights in the cell-centroid PMTiles, `maxK` and `maxP` in the boundary PMTiles (see [Cell Analysis Integration](#cell-analysis-integration-in-cell-params)). Off by default.
 
     **Raster PMTiles**:
 
@@ -185,7 +193,7 @@ All files are written under `--out-dir`. FICTURE ids are hyphenated in file name
 * `<decode-id>-bulk-de.tsv`, `<decode-id>-pseudobulk.tsv.gz`, `<decode-id>-info.tsv`: Copied decode DE, pseudobulk, and factor info.
 
 ### Cell Analysis Layers (with `--in-cell-params`)
-* `<cell-id>-cells.pmtiles`, `<cell-id>-boundaries.pmtiles`, `<cell-id>-pixel-raster.pmtiles`: Cell centroids, boundaries, and pixel raster.
+* `<cell-id>-cells.pmtiles`, `<cell-id>-boundaries.pmtiles`, `<cell-id>-pixel-raster.pmtiles`: Cell centroids, boundaries, and pixel raster. `topK` is the assigned cluster; with `--cell-fit`, `maxK`/`maxP` (both layers) and per-cluster weights (centroids) are added (see [Cell Analysis Integration](#cell-analysis-integration-in-cell-params)).
 * `<cell-id>-rgb.tsv`, `<cell-id>-bulk-de.tsv`, `<cell-id>-info.tsv`, `<cell-id>-pseudobulk.tsv.gz`, `<cell-id>-heatmap.pdf`, `<cell-id>-heatmap.tsv` (plus `-shared-*` copies for multi-sample analyses) and UMAP files as above.
 
 ### Molecule PMTiles
@@ -201,7 +209,7 @@ File names and the catalog are the same as with the other backends; the contents
 * **Molecules**: the layer is named after the file (`genes_all`, `genes_bin<N>`, not `..._molecules`) and the count attribute is `ct` (not `count`); the feature attribute is `gene`. Gene bins are assigned by punkst in `fixed` mode: exactly `--bin-count` bins of about equal molecule totals, the same assignment as the other backends. `genes_index.tsv` is not written.
 * **Gene-bin layers** are produced by a `tile-op` pass over the tiled transcripts against a one-row dummy factor source (punkst writes point PMTiles only while annotating), which is how they carry the transcript columns but no factor columns; their metadata still declares unused `K1`/`P1` fields. `genes_all.pmtiles` comes from a second pass that annotates with the decoded factors; that pass also writes factor-annotated gene-bin archives (punkst would otherwise drop the molecules of genes outside the FICTURE model), which go to the temporary directory and are deleted.
 * **Hexagons**: `hex_q` / `hex_r` (grid indices) replace the `lon` / `lat` centre attributes, and feature ids are 64-bit grid ids.
-* **Cell boundaries**: a cell without a cluster has no `topK` (instead of the string `NA`).
+* **Cell boundaries**: a cell without a cluster has no `topK` (instead of the string `NA`). With `--cell-fit`, `maxK` is a string like `topK` in both backends and `maxP` a number (a 32-bit float here; with tippecanoe the value of the fit table, which has 5 significant digits, except that a weight of exactly 1 is stored as the integer 1).
 * **Lower zoom levels** keep more features than tippecanoe or pmpoint (punkst only thins a tile that exceeds the tile limits), so files are somewhat larger; the full-zoom level holds every feature in all backends.
 
 ### Summary Files

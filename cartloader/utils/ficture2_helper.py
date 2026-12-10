@@ -1,4 +1,4 @@
-import os, math
+import os, sys, math
 from cartloader.utils.utils import flexopen, cmd_separator, factor_id_to_name
 
 repo_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -80,6 +80,425 @@ def join_umap_clusters(umap_tsv, clust_tsv, out_tsv, sample_id=None):
         raise ValueError(f"No row of {umap_tsv} matches a clustered cell of {clust_tsv}"
                          + (f" for sample {sample_id}" if sample_id is not None else "")
                          + "; check that the sample and cell ids agree.")
+    return n
+
+
+def write_cell_fit_model(pseudobulk_tsv, out_tsv):
+    """Write the model of the cell fit: the cluster pseudobulk without a column named NA.
+
+    A sample that --list-cluster does not cover gets a placeholder cell of cluster NA,
+    which spatula sptsv2model turns into a pseudobulk column named NA. As a factor of the
+    fit it could not be told apart from "no cluster" in the tables of join_cell_fit, so it
+    is left out here; every other column is copied unchanged, in order.
+
+    Returns the cluster ids of the model.
+    """
+    NA = "NA"
+    with flexopen(pseudobulk_tsv, "rt") as rf, flexopen(out_tsv, "wt") as wf:
+        hdrs = rf.readline().rstrip("\r\n").split("\t")
+        keep = [i for i, h in enumerate(hdrs) if i == 0 or h != NA]
+        names = [hdrs[i] for i in keep[1:]]
+        if not names:
+            raise ValueError(f"No cluster column in the header of {pseudobulk_tsv}")
+        if len(set(names)) != len(names):
+            raise ValueError(f"Duplicated cluster ids in the header of {pseudobulk_tsv}")
+        if len(keep) == len(hdrs):
+            wf.write("\t".join(hdrs) + "\n")
+            for line in rf:
+                wf.write(line)
+        else:
+            print(f"cell fit: left the placeholder cluster {NA} of {pseudobulk_tsv} out of the model",
+                  file=sys.stderr)
+            wf.write("\t".join(hdrs[i] for i in keep) + "\n")
+            for line in rf:
+                toks = line.rstrip("\r\n").split("\t")
+                wf.write("\t".join(toks[i] for i in keep) + "\n")
+    return names
+
+
+def _weight_columns(col2idx, n_clusters, fit_tsv, model_tsv):
+    """Indices of the per-cluster weight columns of a full lda4hex result (one column per
+    model column, named by its 0-based position), and the equivalent slice when they are
+    contiguous, which they are in what lda4hex writes."""
+    try:
+        idx = [col2idx[str(k)] for k in range(n_clusters)]
+    except KeyError:
+        if "K1" in col2idx and "P1" in col2idx:
+            raise ValueError(f"{fit_tsv} holds the best clusters only (lda4hex --topk-only), not "
+                             "one weight column per cluster. It was written by an earlier "
+                             "version of --cell-fit: run run_ficture2_multi_cells --cell-fit "
+                             "again, which notices it and fits the cells again.")
+        raise ValueError(f"{fit_tsv} has neither the columns K1 and P1 nor one column per "
+                         f"cluster of {model_tsv} (0..{n_clusters - 1}); the fit was not "
+                         "made against this model.")
+    contiguous = idx == list(range(idx[0], idx[0] + n_clusters))
+    return idx, (slice(idx[0], idx[0] + n_clusters) if contiguous else None)
+
+
+def _top2(wts, path, lineno):
+    """Positions of the largest and the second largest of the weights ``wts`` (strings);
+    ties go to the earlier position. The second is None when there is one weight."""
+    try:
+        vals = list(map(float, wts))
+    except ValueError:
+        raise ValueError(f"Line {lineno} of {path} has a weight that is not a number")
+    p1 = max(vals)
+    i1 = vals.index(p1)
+    if len(vals) < 2:
+        return i1, None
+    vals[i1] = float("-inf")
+    return i1, vals.index(max(vals))
+
+
+class _TableWriter:
+    """Text writer of a table that appears under its name only when complete: it writes
+    ``path + '.tmp'`` and renames it on a clean exit. A ``.gz`` path is compressed by
+    piping through ``gzip`` (a command line such as ``pigz -p 4``) when one is given,
+    which is several times faster than Python's own gzip on a wide table."""
+
+    def __init__(self, path, gzip=None):
+        self.path, self.tmp = path, path + ".tmp"
+        self.gzip = gzip if path.endswith(".gz") else None
+        self.proc = self.raw = self.wf = None
+
+    def __enter__(self):
+        if self.gzip:
+            import shlex, subprocess
+            self.raw = open(self.tmp, "wb")
+            self.proc = subprocess.Popen(shlex.split(self.gzip) + ["-c"], stdin=subprocess.PIPE, stdout=self.raw)
+            self.wf = open(self.proc.stdin.fileno(), "wt", encoding="utf-8", buffering=1 << 20, closefd=False)
+        else:
+            if self.path.endswith(".gz"):
+                import gzip as _gzip
+                self.wf = _gzip.open(self.tmp, "wt", encoding="utf-8", compresslevel=6)
+            else:
+                self.wf = open(self.tmp, "wt", encoding="utf-8")
+        return self.wf
+
+    def __exit__(self, exc_type, exc, tb):
+        rc = 0
+        try:
+            self.wf.close()
+        finally:
+            if self.proc is not None:
+                self.proc.stdin.close()
+                rc = self.proc.wait()
+                self.raw.close()
+        if exc_type is None and rc != 0:
+            os.remove(self.tmp)
+            raise RuntimeError(f"'{self.gzip} -c' failed with exit status {rc} while writing {self.path}")
+        if exc_type is None:
+            os.replace(self.tmp, self.path)
+        elif os.path.exists(self.tmp):
+            os.remove(self.tmp)
+        return False
+
+
+# Columns of the cell-point table of the packaged cell layer (the sample's cell_xy_path
+# table, and the names run_cells2pmtiles gives its X/Y/cluster columns) and the two
+# columns join_cell_fit_xy adds. A cluster id equal to one of them could not be written
+# as a per-cluster weight column.
+CELL_FIT_XY_COLUMNS = ("maxK", "maxP")
+CELL_XY_RESERVED_COLUMNS = ("lon", "lat", "topK")
+
+
+def join_cell_fit_xy(fit_tsv, model_tsv, samples, xy_fmt, out_fmt, gzip=None):
+    """Write, for each sample, the cell-point table of the packaged cell layer with the
+    cell fit attached (run_ficture2_multi_cells --cell-fit; run_cartload2 turns it into
+    <id>-cells.pmtiles in place of the sample's cell_xy_path table when the manifest
+    names it as cell_fit_xy_path).
+
+    ``fit_tsv`` is the full ``.results.tsv`` of the fit of all samples (sample_id,
+    cell_id, then one weight column per column of ``model_tsv``, named by position; see
+    join_cell_fit). ``samples`` are the sample ids to write; ``xy_fmt`` and ``out_fmt``
+    give a sample's cell-point table (cell_id, X, Y, ..., topK, where topK is the
+    ASSIGNED cluster) and its output, with ``{sample}`` standing for the sample id.
+
+    Each output has the rows of the sample's cell-point table - no cell is added or
+    dropped - and its columns unchanged, followed by
+
+    * ``maxK``, ``maxP``: the FITTED cluster (the id as in the header of ``model_tsv``,
+      i.e. the id space of topK) and its weight; ties go to the earlier model column, as
+      in join_cell_fit, so that maxK/maxP equal topK/topP of the cellfit table;
+    * one column per cluster, named by the cluster id, in model order: the cell's weight
+      on that cluster, as written by lda4hex (not thresholded here).
+
+    A cell that was not fitted has all of these empty. The fitted cells come first, in
+    the order of ``fit_tsv``, then the others in the order of the cell-point table.
+
+    One streaming pass over ``fit_tsv`` serves all samples; what is held in memory is
+    the cell-point tables (one short line per cell).
+
+    Returns {sample: (number of cells written, number of them fitted)}.
+    """
+    from contextlib import ExitStack
+
+    with flexopen(model_tsv, "rt") as rf:
+        names = rf.readline().rstrip("\r\n").split("\t")[1:]
+    if not names:
+        raise ValueError(f"No cluster column in the header of {model_tsv}")
+    bad = [k for k in names if k == "" or any(ch in k for ch in ',"')]
+    if bad:
+        raise ValueError(f"Cluster id(s) {bad} of {model_tsv} are empty or contain a comma or quote "
+                         "and cannot name a column of the cell-point table.")
+
+    hdrs, lines = {}, {}
+    for sample in samples:
+        xy_tsv = xy_fmt.replace("{sample}", sample)
+        with flexopen(xy_tsv, "rt") as rf:
+            xy_hdrs = rf.readline().rstrip("\r\n").split("\t")
+            if "cell_id" not in xy_hdrs:
+                raise ValueError(f"{xy_tsv} lacks the column cell_id")
+            i_c = xy_hdrs.index("cell_id")
+            taken = set(xy_hdrs) | set(CELL_XY_RESERVED_COLUMNS) | set(CELL_FIT_XY_COLUMNS)
+            clash = [k for k in names if k in taken]
+            if clash:
+                raise ValueError(f"Cluster id(s) {', '.join(clash)} of {model_tsv} are also column names "
+                                 f"of the cell-point table ({', '.join(sorted(taken))}), so their "
+                                 "weights cannot be written as columns named by cluster id. "
+                                 "Rename the cluster(s), or run without --cell-fit.")
+            cell2line = {}
+            for line in rf:
+                line = line.rstrip("\r\n")
+                if line:
+                    cell2line[line.split("\t", i_c + 1)[i_c]] = line
+        hdrs[sample], lines[sample] = xy_hdrs, cell2line
+    n_xy = {sample: len(lines[sample]) for sample in samples}
+    n_fit = dict.fromkeys(samples, 0)
+
+    with ExitStack() as stack:
+        rf = stack.enter_context(flexopen(fit_tsv, "rt"))
+        col2idx = {c.lstrip("#"): i for i, c in enumerate(rf.readline().rstrip("\r\n").split("\t"))}
+        for c in ("sample_id", "cell_id"):
+            if c not in col2idx:
+                raise ValueError(f"{fit_tsv} lacks the column {c}")
+        f_s, f_c = col2idx["sample_id"], col2idx["cell_id"]
+        f_full, f_slice = _weight_columns(col2idx, len(names), fit_tsv, model_tsv)
+        n_key = max(f_c, f_s) + 1   # leading fields that hold the key
+        out = {}
+        for sample in samples:
+            out[sample] = stack.enter_context(_TableWriter(out_fmt.replace("{sample}", sample), gzip))
+            out[sample].write("\t".join(hdrs[sample] + list(CELL_FIT_XY_COLUMNS) + names) + "\n")
+        for lineno, line in enumerate(rf, 2):
+            key = line.split("\t", n_key)
+            cell2line = lines.get(key[f_s])
+            if cell2line is None:
+                continue
+            xy_line = cell2line.pop(key[f_c], None)
+            if xy_line is None:
+                continue
+            toks = line.rstrip("\r\n").split("\t")
+            wts = [toks[i] for i in f_full] if f_slice is None else toks[f_slice]
+            i1, _ = _top2(wts, fit_tsv, lineno)
+            out[key[f_s]].write(f"{xy_line}\t{names[i1]}\t{wts[i1]}\t" + "\t".join(wts) + "\n")
+            n_fit[key[f_s]] += 1
+        empty = "\t" * (len(CELL_FIT_XY_COLUMNS) + len(names))
+        for sample in samples:
+            for xy_line in lines[sample].values():
+                out[sample].write(xy_line + empty + "\n")
+    for sample in samples:
+        msg = f"cell fit: sample {sample}: {n_xy[sample]} cells in the cell-point table, {n_fit[sample]} of them with a fit"
+        if n_fit[sample] < n_xy[sample]:
+            msg += (f"; the other {n_xy[sample] - n_fit[sample]} are not among the fitted cells and "
+                    "have no maxK, maxP or weights")
+        print(msg, file=sys.stderr)
+    return {sample: (n_xy[sample], n_fit[sample]) for sample in samples}
+
+
+def read_cell_fit_max(fit_tsv):
+    """cell_id -> (fitted cluster, its weight) from a sample's cellfit table (the
+    manifest's cell_fit_path, written by join_cell_fit: its topK/topP columns are the
+    FITTED cluster and weight). Cells whose fit is NA are left out. Used for the maxK and
+    maxP properties of the cell-boundary layer."""
+    cell2fit = {}
+    with flexopen(fit_tsv, "rt") as rf:
+        col2idx = {c: i for i, c in enumerate(rf.readline().rstrip("\r\n").split("\t"))}
+        try:
+            i_c, i_k, i_p = (col2idx[c] for c in ("cell_id", "topK", "topP"))
+        except KeyError:
+            raise ValueError(f"{fit_tsv} lacks one of the columns cell_id, topK, topP")
+        for line in rf:
+            toks = line.rstrip("\r\n").split("\t")
+            if len(toks) <= max(i_c, i_k, i_p) or toks[i_k] in ("", "NA"):
+                continue
+            try:
+                if not math.isfinite(float(toks[i_p])):
+                    continue
+            except ValueError:
+                continue
+            cell2fit[toks[i_c]] = (toks[i_k], toks[i_p])
+    return cell2fit
+
+
+def join_cell_fit(fit_tsv, stats_tsv, clust_tsv, model_tsv, out_tsv, out_agreement, out_confusion,
+                  data_tsv=None):
+    """Attach the assigned cluster to the per-cell fit against the cluster pseudobulk, and
+    summarise how the two agree (run_ficture2_multi_cells --cell-fit).
+
+    ``fit_tsv`` and ``stats_tsv`` are the ``.results.tsv`` and ``.unit_stats.tsv`` that
+    ``punkst lda4hex --projection-only --residuals`` writes when ``model_tsv``
+    (write_cell_fit_model) is its model: one row per fitted cell, in the same order, with
+    one weight column per model column, named by its 0-based position. The two best
+    clusters are taken from that row (ties go to the earlier column). The layout of
+    ``--topk-only 2`` (K1/K2 the positions of the top two model columns, P1/P2 their
+    weights) is read as well. The positions are translated through the header of
+    ``model_tsv``, so the fitted ids are the cluster ids of the pseudobulk whatever their
+    numbering.
+    ``clust_tsv`` is the joint cluster table (sample_id, cell_id, topK).
+
+    Writes, streaming over the cells:
+
+    * ``out_tsv``: sample_id, cell_id, cluster (the assigned id as written in
+      ``clust_tsv``; NA for a cell that has none), topK, topP, top2K, top2P (the fitted
+      cluster, the runner-up and their weights), total_count, residual;
+    * ``out_agreement``: one row per assigned cluster, then NA: cluster, n_cells, n_agree,
+      frac_agree, median_topP, top_other_topK, n_top_other (the most common fitted cluster
+      other than the assigned one, and its cell count);
+    * ``out_confusion``: cell counts, assigned cluster (rows, NA last) by fitted cluster
+      (columns, in pseudobulk order).
+
+    Cells that cannot be in these tables are counted on stderr: cells of ``clust_tsv``
+    that were not fitted (not in the cell matrix), and, when the cell matrix ``data_tsv``
+    is given, its cells that lda4hex left out (no count on a gene of the model).
+
+    Returns the number of cells written.
+    """
+    from array import array
+
+    NA = "NA"
+    with flexopen(model_tsv, "rt") as rf:
+        names = rf.readline().rstrip("\r\n").split("\t")[1:]
+    if not names:
+        raise ValueError(f"No cluster column in the header of {model_tsv}")
+    if NA in names:
+        raise ValueError(f"{model_tsv} has a cluster named {NA}, which stands for 'no cluster' "
+                         "here; build the model with write_cell_fit_model.")
+
+    def fitted(tok, path):
+        # position in the model -> cluster id; a cell that could not be fitted has none
+        if tok is None or not tok.lstrip("-").isdigit():
+            return NA
+        k = int(tok)
+        if k < 0:
+            return NA
+        if k >= len(names):
+            raise ValueError(f"{path} names factor {k}, but {model_tsv} has {len(names)} clusters; "
+                             "the fit was not made against this model.")
+        return names[k]
+
+    key2clust = {}
+    with flexopen(clust_tsv, "rt") as rf:
+        col2idx = {c: i for i, c in enumerate(rf.readline().rstrip("\r\n").split("\t"))}
+        try:
+            i_s, i_c, i_k = (col2idx[c] for c in ("sample_id", "cell_id", "topK"))
+        except KeyError:
+            raise ValueError(f"{clust_tsv} lacks one of the columns sample_id, cell_id, topK")
+        for line in rf:
+            toks = line.rstrip("\r\n").split("\t")
+            if len(toks) > i_k and toks[i_k] not in ("", NA):
+                key2clust[(toks[i_s], toks[i_c])] = toks[i_k]
+
+    def header(rf, path, required):
+        col2idx = {c.lstrip("#"): i for i, c in enumerate(rf.readline().rstrip("\r\n").split("\t"))}
+        missing = [c for c in required if c not in col2idx]
+        if missing:
+            raise ValueError(f"{path} lacks the column(s) {', '.join(missing)}")
+        return col2idx
+
+    confusion = {}   # assigned -> {fitted: n}
+    top_p = {}       # assigned -> topP of its cells
+    n = n_assigned = 0
+    with flexopen(fit_tsv, "rt") as rf, flexopen(stats_tsv, "rt") as sf, flexopen(out_tsv, "wt") as wf:
+        fcol = header(rf, fit_tsv, ("sample_id", "cell_id"))
+        scol = header(sf, stats_tsv, ("sample_id", "cell_id", "total_count", "residual"))
+        f_s, f_c = fcol["sample_id"], fcol["cell_id"]
+        if "K1" in fcol and "P1" in fcol:
+            f_k1, f_p1, f_k2, f_p2 = fcol["K1"], fcol["P1"], fcol.get("K2"), fcol.get("P2")
+            f_full = None
+        else:
+            # one weight column per model column, named by its 0-based position
+            f_full, f_slice = _weight_columns(fcol, len(names), fit_tsv, model_tsv)
+        s_s, s_c, s_n, s_r = (scol[c] for c in ("sample_id", "cell_id", "total_count", "residual"))
+        wf.write("sample_id\tcell_id\tcluster\ttopK\ttopP\ttop2K\ttop2P\ttotal_count\tresidual\n")
+        for line in rf:
+            toks = line.rstrip("\r\n").split("\t")
+            stoks = sf.readline().rstrip("\r\n").split("\t")
+            key = (toks[f_s], toks[f_c])
+            if len(stoks) <= max(s_s, s_c, s_n, s_r) or (stoks[s_s], stoks[s_c]) != key:
+                raise ValueError(f"Row {n + 1} of {stats_tsv} is not the cell {key} of {fit_tsv}; "
+                                 "the two files must come from the same lda4hex run.")
+            clust = key2clust.get(key, NA)
+            if clust != NA:
+                n_assigned += 1
+            if f_full is None:
+                k1 = fitted(toks[f_k1], fit_tsv)
+                k2 = fitted(toks[f_k2], fit_tsv) if f_k2 is not None else NA
+                p1 = toks[f_p1]
+                p2 = toks[f_p2] if f_p2 is not None else NA
+            else:
+                wts = [toks[i] for i in f_full] if f_slice is None else toks[f_slice]
+                i1, i2 = _top2(wts, fit_tsv, n + 2)
+                k1, p1 = names[i1], wts[i1]
+                k2, p2 = (names[i2], wts[i2]) if i2 is not None else (NA, NA)
+            wf.write("\t".join([key[0], key[1], clust, k1, p1, k2, p2, stoks[s_n], stoks[s_r]]) + "\n")
+            row = confusion.setdefault(clust, {})
+            row[k1] = row.get(k1, 0) + 1
+            try:
+                top_p.setdefault(clust, array("d")).append(float(p1))
+            except ValueError:
+                pass
+            n += 1
+        if sf.readline().strip():
+            raise ValueError(f"{stats_tsv} has more rows than {fit_tsv}; the two files must come "
+                             "from the same lda4hex run.")
+    if n == 0:
+        raise ValueError(f"No cell in {fit_tsv}")
+
+    # Cells that the tables cannot show. A cell is written once, so the assigned cells
+    # that were fitted are n_assigned of the cluster table's.
+    n_unfitted = len(key2clust) - n_assigned
+    msg = f"cell fit: {n} cells fitted, {n_assigned} of them with an assigned cluster"
+    if n_unfitted > 0:
+        msg += (f"; {n_unfitted} of the {len(key2clust)} cells of {clust_tsv} are not among the "
+                "fitted cells (not in the cell matrix) and are left out of the agreement and "
+                "confusion tables")
+    print(msg, file=sys.stderr)
+    if data_tsv is not None:
+        with flexopen(data_tsv, "rt") as rf:
+            n_data = sum(1 for line in rf if line.strip() and not line.startswith("#"))
+        if n_data != n:
+            print(f"cell fit: {n_data - n} of the {n_data} cells of {data_tsv} have no row in "
+                  f"{fit_tsv} (lda4hex leaves out a cell with no count on a gene of the model)",
+                  file=sys.stderr)
+
+    # assigned clusters in model order, then any the model does not have, then NA
+    rows = [c for c in names if c in confusion] \
+        + sorted(c for c in confusion if c not in names and c != NA) \
+        + ([NA] if NA in confusion else [])
+    cols = names + ([NA] if any(NA in r for r in confusion.values()) else [])
+
+    def median(vals):
+        if not vals:
+            return NA
+        v = sorted(vals)
+        m = len(v) // 2
+        return f"{(v[m] if len(v) % 2 else (v[m - 1] + v[m]) / 2):.4f}"
+
+    with flexopen(out_agreement, "wt") as wf:
+        wf.write("cluster\tn_cells\tn_agree\tfrac_agree\tmedian_topP\ttop_other_topK\tn_top_other\n")
+        for c in rows:
+            row = confusion[c]
+            n_cells = sum(row.values())
+            n_agree = row.get(c, 0) if c != NA else 0
+            others = [(k, row[k]) for k in cols if k != c and row.get(k, 0) > 0]
+            other_k, other_n = max(others, key=lambda x: x[1]) if others else (NA, 0)
+            frac = NA if c == NA else f"{n_agree / n_cells:.4f}"
+            wf.write("\t".join([c, str(n_cells), str(n_agree), frac, median(top_p.get(c)),
+                                other_k, str(other_n)]) + "\n")
+    with flexopen(out_confusion, "wt") as wf:
+        wf.write("\t".join(["cluster"] + cols) + "\n")
+        for c in rows:
+            wf.write("\t".join([c] + [str(confusion[c].get(k, 0)) for k in cols]) + "\n")
     return n
 
 

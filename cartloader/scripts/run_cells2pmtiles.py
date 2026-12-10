@@ -17,6 +17,9 @@ def parse_arguments(_args):
     inout_params.add_argument('--out-prefix', required= True, type=str, help='The output prefix. New directory will be created if needed')  
     inout_params.add_argument('--col-rename', type=str, nargs='+', help='Columns to rename in the output file. Format: old_name1:new_name1 old_name2:new_name2 ...')
 
+    inout_params.add_argument('--weight-cols-after', type=str, default=None, help='Name of the input column after which every column is a per-cluster weight (maxP for the cell-point table of run_ficture2_multi_cells --cell-fit). Those columns are stored as the hexagon layers store per-factor probabilities: a weight below --thres-prob, or an empty one, is left out of the feature instead of being written as 0. Empty values of the other columns are left out as well. Default: no weight columns; every value is written as is')
+    inout_params.add_argument('--thres-prob', type=float, default=0.0001, help='Minimum weight stored in the columns named by --weight-cols-after (default: 0.0001)')
+
     key_params = parser.add_argument_group("Key Parameters", "Key parameters frequently used by users")
     key_params.add_argument('--chunk-size', type=int, default=1000000, help='Number of rows to read at a time. Default is 1000000')
     key_params.add_argument('--log', action='store_true', default=False, help='Write log to file')
@@ -94,10 +97,31 @@ def run_cells2pmtiles(_args):
                 out_hdrs.append(h)
         wf.write(",".join(out_hdrs))
         wf.write("\n")
-        for line in rf:
-            toks = line.strip().split('\t')
-            wf.write(",".join(toks))
-            wf.write("\n")
+        if args.weight_cols_after is None:
+            for line in rf:
+                toks = line.strip().split('\t')
+                wf.write(",".join(toks))
+                wf.write("\n")
+        else:
+            if args.weight_cols_after not in in_hdrs:
+                logger.error(f"Column {args.weight_cols_after} (--weight-cols-after) not found in {args.in_tsv}")
+                sys.exit(1)
+            n_fixed = in_hdrs.index(args.weight_cols_after) + 1
+            n_cols = len(in_hdrs)
+            thres = args.thres_prob
+            n_rows = n_kept = 0
+            for line in rf:
+                # trailing fields may be empty (a cell without a fit): keep them
+                toks = line.rstrip('\r\n').split('\t')
+                if len(toks) != n_cols:
+                    logger.error(f"Line {n_rows + 2} of {args.in_tsv} has {len(toks)} columns, the header {n_cols}")
+                    sys.exit(1)
+                wts = [w if w and float(w) >= thres else "" for w in toks[n_fixed:]]
+                n_kept += n_cols - n_fixed - wts.count("")
+                wf.write(",".join(toks[:n_fixed] + wts))
+                wf.write("\n")
+                n_rows += 1
+            logger.info(f"  * {n_rows} cells, {n_cols - n_fixed} weight columns, {n_kept / max(n_rows, 1):.2f} weights >= {thres:g} stored per cell on average")
 
     ## convert CSV into PMtiles
     tippecanoe_cmd = " ".join([
@@ -113,6 +137,7 @@ def run_cells2pmtiles(_args):
         f"--no-duplication",
         f"--no-clipping",
         f"--buffer 0",
+    ] + (["--empty-csv-columns-are-null"] if args.weight_cols_after is not None else []) + [
         f"{args.out_prefix}.csv"
     ])
 

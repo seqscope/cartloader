@@ -10,7 +10,7 @@
 It reads the shared manifest [`ficture.multi.params.json`](./run_ficture2_multi.md#multi-sample-manifest) from `--fic-dir` to discover the samples, then fans out one [`run_cartload2`](./run_cartload2.md) per sample from a single Makefile, so samples package **in parallel**. Each sample is written to a self‑contained directory, and a top‑level `multi-catalog.yaml` ties them together.
 
 !!! info "Cell analyses are handled automatically"
-    For each sample, every `ficture.<prefix>.params.json` in `samples/<sample_id>/` (e.g. `cartloader`, `xeniumranger`, produced by [`run_ficture2_multi_cells`](./run_ficture2_multi_cells.md)) is auto‑detected and forwarded to that sample's `run_cartload2` as `--in-cell-params`. Shared cell factors come from `ficture.multi.<prefix>.params.json` at the `--fic-dir` root. Background images (e.g. histology) are **not** handled here; add them per sample with [`import_image`](./import_image.md), or use [`run_together`](./run_together.md), which imports images after packaging.
+    For each sample, every `ficture.<prefix>.params.json` in `samples/<sample_id>/` (e.g. `cartloader`, `xeniumranger`, produced by [`run_ficture2_multi_cells`](./run_ficture2_multi_cells.md)) is auto‑detected and forwarded to that sample's `run_cartload2` as `--in-cell-params`. Shared cell factors come from `ficture.multi.<prefix>.params.json` at the `--fic-dir` root. Background images (e.g. histology) are **not** handled here; add them per sample with [`import_image`](./import_image.md), or use [`run_together`](./run_together.md), which imports images after packaging. With `--cell-fit`, the fit tables of the cell analyses that have a cell fit ([`run_ficture2_multi_cells --cell-fit`](./run_ficture2_multi_cells.md#in-the-packaged-cell-layers)) are packaged into each sample's cell layers; if the fit is added after a sample was packaged, a re-run with `--cell-fit` calls that sample's `run_cartload2` once more (flag `<sample_dir>/cell-fit.done`), which rebuilds its cell-centroid and boundary PMTiles and leaves `catalog.yaml` as it is. A normal re-run still rewrites `multi-catalog.yaml`, dropping what later steps recorded in it (display names, aliases, AI annotation); `--cell-fit-only` packages the fit and writes nothing else.
 
 ---
 ## Requirements
@@ -102,15 +102,17 @@ Add `--dry-run` to write the Makefile and print the commands without executing t
 - `-j`, `--n-jobs` (int): Parallel jobs (default: `1`). Applied to **both** the outer make (samples in parallel) and each sample's `run_cartload2` (e.g., parallel gene bins), so effective concurrency can reach `n-jobs × n-jobs`; lower it if this oversubscribes the machine.
 - `--threads` (int): Threads per job, forwarded to `run_cartload2` (its default: `4`).
 - `--dry-run` / `--restart` / `--makefn` (default: `run_cartload2_multi.mk`) / `--log` / `--log-suffix`.
+- `--cell-fit` (flag): Package the cell fit of the cell analyses that have one (forwarded to `run_cartload2`). Off by default; without it the manifests' fit keys are ignored.
+- `--cell-fit-only` (flag, implies `--cell-fit`): Only re-package the cell layers of samples whose fit tables are newer than their `cell-fit.done`. `multi-catalog.yaml`, the shared files and the per-sample catalogs are not written; every sample must already be packaged. Uses its own Makefile, `<makefn minus .mk>.cellfit.mk`.
 
 ??? note "Auxiliary parameters forwarded to each `run_cartload2`"
-    Use defaults unless needed. Forwarded when set: `--in-fic-params`, `--out-fic-assets`, `--rename-x/y`, `--colname-feature/count`, `--out-molecules-id`, `--bin-count`, `--preserve-point-density-thres`, `--sge-scale`, `--pmtiles-pmpoint`, `--pmtiles-tippecanoe`, `--tile-format`, `--pmtiles-ficture2`, `--bin-pmtiles-from-joined`, `--umap-colname-factor/x/y`, `--umap-min/max-zoom`, `--skip-umap`, `--skip-raster`, `--keep-intermediate-files`, and the run options `--restart`, `--threads`, `--log`, `--log-suffix`, `--n-jobs`. (`--max-join-dist-um`, `--join-tile-size`, and `--transparent-below/above` are forwarded but unused by `run_cartload2`.)
+    Use defaults unless needed. Forwarded when set: `--in-fic-params`, `--out-fic-assets`, `--rename-x/y`, `--colname-feature/count`, `--out-molecules-id`, `--bin-count`, `--max-point-tile-bytes`, `--max-point-feature-counts`, `--preserve-point-density-thres`, `--sge-scale`, `--pmtiles-pmpoint`, `--pmtiles-tippecanoe`, `--tile-format`, `--pmtiles-ficture2`, `--bin-pmtiles-from-joined`, `--umap-colname-factor/x/y`, `--umap-min/max-zoom`, `--skip-umap`, `--skip-raster`, `--keep-intermediate-files`, and the run options `--restart`, `--threads`, `--log`, `--log-suffix`, `--n-jobs`. (`--max-join-dist-um`, `--join-tile-size`, and `--transparent-below/above` are forwarded but unused by `run_cartload2`.)
 
     Environment: `--gzip`, `--pmtiles`, `--gdal_translate`, `--gdaladdo`, `--tippecanoe`, `--spatula`, `--pmpoint`, `--ficture2`.
 
     `--skip-umap` affects the per-sample packaging only; the shared UMAP at the root is still built when the manifest provides one.
 
-    Not forwarded: `--tmp-dir` sets the temporary directory for the root-level shared UMAP only (default: `<out-dir>/tmp`); each sample uses `<sample_dir>/tmp`. Options such as `--max-point-tile-bytes` or `--hex-thres-prob` are not exposed here.
+    Not forwarded: `--tmp-dir` sets the temporary directory for the root-level shared UMAP only (default: `<out-dir>/tmp`); each sample uses `<sample_dir>/tmp`. Options such as `--max-polygon-tile-bytes` or `--hex-thres-prob` are not exposed here.
 
     See the [`run_cartload2` reference](./run_cartload2.md) for their meanings and defaults.
 

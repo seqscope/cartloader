@@ -17,6 +17,7 @@ def parse_arguments(_args):
 #   inout_params.add_argument('--in-parquet', type=str, help='Input Parquet file to be containing cell boundaries')
     inout_params.add_argument('--in-clust', type=str, required=True, help='Input CSV/TSV file containing cluster information per cell')
     inout_params.add_argument('--drop-unclustered', action='store_true', default=False, help='Leave out the boundaries of cells that have no cluster in --in-clust (or whose cluster is NA) instead of writing them with cluster NA')
+    inout_params.add_argument('--in-cell-fit', type=str, default=None, help='Cell fit table of the sample (cell_id, topK, topP, ...: the cellfit table of run_ficture2_multi_cells --cell-fit, whose topK/topP are the fitted cluster and its weight). When given, each boundary also carries maxK (fitted cluster) and maxP (its weight); the cluster of --in-clust stays in --out-colname-clust. A cell without a fit has neither property')
     inout_params.add_argument('--out-prefix', required= True, type=str, help='The output prefix. New directory will be created if needed')  
     inout_params.add_argument('--out-colname-clust', type=str, default='topK', help='Column name to be used for cluster information in the output pmtiles. Default: topK')
     inout_params.add_argument('--in-format', type=str, choices=['10x_xenium', 'cosmx_smi', 'vizgen_merscope', 'generic'], default='generic', help='Input format type. Default: generic')
@@ -99,6 +100,22 @@ def run_boundaries2pmtiles(_args):
             clust = toks[1]
             bcd2clust[bcd] = clust
 
+    ## read the cell fit (fitted cluster and its weight), if any
+    bcd2fit = None
+    if args.in_cell_fit is not None:
+        from cartloader.utils.ficture2_helper import read_cell_fit_max
+        logger.info(f"  * Reading the cell fit from: {args.in_cell_fit}")
+        bcd2fit = read_cell_fit_max(args.in_cell_fit)
+
+    def fit_props(cell_id):
+        # maxK as a string, like topK; maxP as a number. Nothing for a cell without a fit.
+        if bcd2fit is None or cell_id not in bcd2fit:
+            return ""
+        max_k, max_p = bcd2fit[cell_id]
+        # (tippecanoe stores a whole number read from GeoJSON, i.e. a weight of 1, as an
+        # integer however it is written; every other weight is a float)
+        return f', "maxK": "{max_k}", "maxP": {float(max_p):g}'
+
     logger.info("  * Converting input CSV into GEOJSON format")
     if args.in_format == '10x_xenium':
         logger.info(f"Processing cell boundary information from {args.in_csv} in 10x_xenium format")
@@ -126,14 +143,14 @@ def run_boundaries2pmtiles(_args):
                 if cell_id != current_cell_id:
                     clusteridx = bcd2clust.get(current_cell_id, "NA")
                     if not (args.drop_unclustered and clusteridx == "NA"):
-                        wf.write(f'{{"type": "Feature", "geometry": {{"type": "Polygon", "coordinates": [[{",".join(current_vertices)}]]}}, "properties": {{"cell_id": "{current_cell_id}", "topK": "{clusteridx}"}}}}\n')
+                        wf.write(f'{{"type": "Feature", "geometry": {{"type": "Polygon", "coordinates": [[{",".join(current_vertices)}]]}}, "properties": {{"cell_id": "{current_cell_id}", "topK": "{clusteridx}"{fit_props(current_cell_id)}}}}}\n')
                     current_cell_id = cell_id
                     current_vertices = []
                 current_vertices.append(f'[{x},{y}]')
             if current_cell_id is not None:
                 clusteridx = bcd2clust.get(current_cell_id, "NA")
                 if not (args.drop_unclustered and clusteridx == "NA"):
-                    wf.write(f'{{"type": "Feature", "geometry": {{"type": "Polygon", "coordinates": [[{",".join(current_vertices)}]]}}, "properties": {{"cell_id": "{current_cell_id}", "topK": "{clusteridx}"}}}}\n')
+                    wf.write(f'{{"type": "Feature", "geometry": {{"type": "Polygon", "coordinates": [[{",".join(current_vertices)}]]}}, "properties": {{"cell_id": "{current_cell_id}", "topK": "{clusteridx}"{fit_props(current_cell_id)}}}}}\n')
     else:
         raise NotImplementedError(f"Input format {args.in_format} is not implemented yet")
 

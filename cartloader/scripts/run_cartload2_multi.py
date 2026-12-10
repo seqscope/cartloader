@@ -14,6 +14,7 @@ aux_args = {
         "in_fic_params", "out_fic_assets", "out_catalog",
         "rename_x", "rename_y", "colname_feature", "colname_count",
         "out_molecules_id", "max_join_dist_um", "join_tile_size", "bin_count",
+        "max_point_tile_bytes", "max_point_feature_counts",
         "preserve_point_density_thres",
         "umap_colname_factor", "umap_colname_x", "umap_colname_y", "umap_min_zoom", "umap_max_zoom",
         "sge_scale", "pmtiles_pmpoint", "pmtiles_tippecanoe", "tile_format", "tile_format_pmpoint", "pmtiles_ficture2",
@@ -21,6 +22,7 @@ aux_args = {
         "skip_umap", "skip_raster",
         "keep_intermediate_files",
         "transparent_below", "transparent_above",
+        "cell_fit",
     ],
     "env": ["gzip", "pmtiles", "gdal_translate", "gdaladdo", "tippecanoe", "spatula", "pmpoint", "ficture2"],
     "run": ["restart", "threads", "max_ram_gb", "log", "log_suffix", "n_jobs"],
@@ -39,7 +41,7 @@ def parse_arguments(_args):
     run_params.add_argument('--makefn', type=str, default="run_cartload2_multi.mk", help='Name of the generated Makefile')
     run_params.add_argument('-j', '--n-jobs', type=int, default=1, help='Parallel jobs, applied to both samples (outer) and each per-sample run_cartload2 (inner, e.g. parallel bins in run_tsv2pmtiles); lower it if this oversubscribes (default: 1)')
     run_params.add_argument('--threads', type=int, default=None, help='Threads per job (forwarded to run_cartload2)')
-    run_params.add_argument('--max-ram-gb', type=float, default=None, help='Best-effort RAM target (decimal GB) for each punkst tile-op job (forwarded to run_cartload2). Not a hard limit; with -j N several tile-op jobs may run at once. Unset or 0 leaves tile-op without a target')
+    run_params.add_argument('--max-ram-gb', type=float, default=None, help='Best-effort RAM target (decimal GB) for each punkst tile-op job and, with --pmtiles-ficture2, each point build-pyramid job (forwarded to run_cartload2). Not a hard limit; with -j N several jobs may run at once. Unset or 0 leaves them without a target')
     run_params.add_argument('--log', action='store_true', default=False, help='Write logs to a file under the output directory')
     run_params.add_argument('--log-suffix', type=str, default=None, help='Suffix for the log filename')
 
@@ -51,6 +53,8 @@ def parse_arguments(_args):
     inout_params.add_argument('--multi-catalog', type=str, default="multi-catalog.yaml", help='File name of the output multi-sample catalog under --out-dir (default: multi-catalog.yaml)')
 
     aux_params = parser.add_argument_group("Auxiliary Parameters", "Forwarded to each per-sample run_cartload2; defaults work for most cases")
+    aux_params.add_argument('--cell-fit', action='store_true', default=False, help='Package the cell fit of the cell analyses that have one (run_ficture2_multi_cells --cell-fit): maxK, maxP and the per-cluster weights in the cell-point PMTiles, maxK and maxP in the cell-boundary PMTiles (forwarded to run_cartload2). A sample that is already packaged gets these layers rebuilt, and nothing else, when its fit tables are newer')
+    aux_params.add_argument('--cell-fit-only', action='store_true', default=False, help='With --cell-fit (implied): only re-package the cell layers of samples whose fit tables are newer than their packaged cell fit. Nothing else is planned or written; in particular multi-catalog.yaml and the per-sample catalogs, to which later steps add, are left as they are. Every sample must have been packaged before. The Makefile is written as <--makefn minus .mk>.cellfit.mk')
     aux_params.add_argument('--in-fic-params', type=str, help='FICTURE params JSON under each sample dir (default: ficture.params.json)')
     aux_params.add_argument('--out-fic-assets', type=str, help='Output FICTURE assets JSON name')
     aux_params.add_argument('--out-catalog', type=str, default="catalog.yaml", help='Per-sample catalog YAML name (default: catalog.yaml)')
@@ -62,6 +66,8 @@ def parse_arguments(_args):
     aux_params.add_argument('--max-join-dist-um', type=float, help='Max distance (µm) to associate molecules with pixels')
     aux_params.add_argument('--join-tile-size', type=float, help='Tile size (µm) when joining molecules with pixels')
     aux_params.add_argument('--bin-count', type=int, help='Number of bins when splitting input molecules')
+    aux_params.add_argument('--max-point-tile-bytes', type=int, help='Maximum tile size of points in bytes for the molecule PMTiles (run_cartload2 default: 1000000)')
+    aux_params.add_argument('--max-point-feature-counts', type=int, help='Maximum features of points per tile for the molecule PMTiles (run_cartload2 default: 100000)')
     aux_params.add_argument('--preserve-point-density-thres', type=int, help='Tippecanoe point-density preservation threshold')
     aux_params.add_argument('--sge-scale', type=int, help='Scale factor from input coordinates to output pixels')
     aux_params.add_argument('--pmtiles-pmpoint', action='store_true', default=False, help='Use pmpoint/MLT instead of tippecanoe for point PMTiles')
@@ -209,6 +215,8 @@ def build_multi_catalog(mm, args, manifest, cells_manifests, samples, multi_id):
 
 def run_cartload2_multi(_args):
     args = parse_arguments(_args)
+    if args.cell_fit_only:
+        args.cell_fit = True
     if args.tmp_dir is None:
         args.tmp_dir = os.path.join(args.out_dir, "tmp")
 
@@ -272,9 +280,14 @@ def run_cartload2_multi(_args):
         # sge ahead of factors, as in the per-sample catalog.
         assets = multi_catalog.get("assets", {})
         multi_catalog["assets"] = {"sge": {"counts": os.path.basename(shared_bin_json)}, **assets}
-    with open(os.path.join(args.out_dir, args.multi_catalog), "w") as f:
-        yaml.safe_dump(multi_catalog, f, sort_keys=False)
+    # (--cell-fit-only leaves the catalogs as they are: annotation and the display names
+    # recorded after packaging live in them)
+    if not args.cell_fit_only:
+        with open(os.path.join(args.out_dir, args.multi_catalog), "w") as f:
+            yaml.safe_dump(multi_catalog, f, sort_keys=False)
 
+    mm_fit = minimake()   # --cell-fit-only: the cell-fit targets alone
+    unpackaged = []
     sample_catalogs = {}
     for sid in samples:
         sample_rel = manifest["samples"][sid]                     # e.g. samples/<sid>/ficture.params.json
@@ -310,7 +323,48 @@ def run_cartload2_multi(_args):
         cmd = add_param_to_cmd(cmd, args, aux_args["env"])
         cmd = add_param_to_cmd(cmd, args, aux_args["run"])
         cmds.append(cmd)
-        mm.add_target(catalog_yaml, prereqs, cmds)
+
+        # --cell-fit: run_cartload2 packages the per-sample fit tables that the manifests
+        # of the cell analyses name (run_ficture2_multi_cells --cell-fit) into the
+        # cell-point and cell-boundary PMTiles. When the fit is added to a sample that is
+        # already packaged, its catalog is up to date and must stay as it is (later steps
+        # add to it), so the fit tables get a target of their own, <sample>/cell-fit.done:
+        # run_cartload2 once more, whose Makefile rebuilds the layers that read them and
+        # nothing else. Packaging the sample from scratch fulfils it too, by touching the
+        # flag; make may still run the recipe below in that same run (a target that did
+        # not exist when make started is remade), hence the test in it.
+        fit_files = []
+        if args.cell_fit:
+            for cp in cell_params:
+                with open(cp) as f:
+                    cpd = json.load(f).get("cell_params", {})
+                fit_files += [cpd[k] for k in ("cell_fit_xy_path", "cell_fit_path") if k in cpd]
+        if fit_files:
+            fit_flag = os.path.join(cart_dir, "cell-fit.done")
+            newer = " || ".join(f"[ '{f}' -nt '{fit_flag}' ]" for f in fit_files)
+            fit_cmds = cmd_separator([], f"Packaging the cell fit of sample {sid} (run_cartload2)")
+            fit_cmds.append(f"if [ ! -e '{fit_flag}' ] || {newer}; then {cmd}; fi")
+            fit_cmds.append(f"touch '{fit_flag}'")
+            mm.add_target(catalog_yaml, prereqs, cmds + [f"touch '{fit_flag}'"])
+            mm.add_target(fit_flag, [catalog_yaml] + fit_files, fit_cmds)
+            if not os.path.exists(catalog_yaml):
+                unpackaged.append(sid)
+            # (no catalog among the prerequisites: nothing but the cell layers may be built)
+            mm_fit.add_target(fit_flag, fit_files,
+                              cmd_separator([], f"Packaging the cell fit of sample {sid} (run_cartload2)") + [cmd, f"touch '{fit_flag}'"])
+        else:
+            mm.add_target(catalog_yaml, prereqs, cmds)
+
+    if args.cell_fit_only:
+        if unpackaged:
+            raise ValueError(f"--cell-fit-only: sample(s) {', '.join(unpackaged)} are not packaged yet (no {args.out_catalog}). Run without --cell-fit-only first.")
+        make_f = os.path.join(args.out_dir, (args.makefn[:-3] if args.makefn.endswith(".mk") else args.makefn) + ".cellfit.mk")
+        if len(mm_fit.targets) == 0:
+            print("--cell-fit-only: no cell analysis of any sample has a cell fit (run_ficture2_multi_cells --cell-fit); nothing to package.", file=sys.stderr)
+            return
+        mm_fit.write_makefile(make_f)
+        execute_makefile(make_f, dry_run=args.dry_run, restart=args.restart, n_jobs=args.n_jobs)
+        return
 
     if len(mm.targets) == 0:
         raise ValueError("No tasks were generated. Check inputs and parameters.")
