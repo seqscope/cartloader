@@ -5,7 +5,7 @@ from cartloader.utils.feature_filter import FeatureFilter
 
 def parse_arguments(_args):
     parser = argparse.ArgumentParser(
-        prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",
+        prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",
         description="Filter a molecule/transcript TSV by feature name, writing the surviving rows to a "
                     "new TSV. A standalone, on-demand version of the feature filtering that run_together "
                     "applies during a pipeline: use it to prepare a custom-filtered transcript file "

@@ -1,7 +1,7 @@
 # Background Image Import
 
 !!! tip "Usually run for you"
-    [`run_together`](./run_together.md) calls `import_image` in its `images` stage for each image modality you declare (see [Image Modalities](./run_together_images.md)). This page is for importing an image directly, step by step.
+    [`run_together`](./run_together.md) calls `import_image` in its `images` stage for each image modality you declare (see [Image Modalities](./run_together_images.md)). This page documents what the stage does, its options, and its outputs.
 
 ## Overview
 
@@ -96,8 +96,8 @@ cartloader import_image \
   --img-id ${IMAGE_ID}
 ```
 
-!!! warning "`--rotate 90/270` with `--ome2png`"
-    Combining `--ome2png` with a rotation that normalizes to 90 degrees (`--rotate 90` or `--rotate 270`, alone or with flips) currently fails. Extract the PNG first, or rotate in a separate `--png2pmtiles` run on the extracted PNG. `--rotate 180` and flips work with `--ome2png`.
+!!! note "Rotation with `--ome2png`"
+    With `--ome2png`, `--rotate` and the flips are applied once, in the PNG-to-PMTiles step (`image_png2pmtiles --rotate ...`); the OME-to-PNG extraction does not rotate. This holds for `--rotate 90` and `--rotate 270` too (checked with a dry run).
 
 ---
 ## Parameters
@@ -119,9 +119,7 @@ Below are the core arguments you’ll typically set. For all other options, expa
 
 - `--out-dir` (str, required): Output directory for generated files.
 - `--img-id` (str, required): Image ID used as the filename prefix and basemap ID. No whitespace.
-- Input source (choose one):
-    - `--in-img` (str): Path to the input image (PNG or OME‑TIFF/TIFF).
-    - `--in-json` (str): JSON/YAML mapping image IDs to paths (its `IMAGES` section if present, e.g., a `load_xenium_ranger` / `load_space_ranger` manifest); `--img-id` selects the entry and `--in-img` is ignored.
+- `--in-img` (str, required): Path to the input image (PNG or OME‑TIFF/TIFF).
 - `--catalog-yaml` (str): Catalog to update with `--update-catalog` (default: `<out-dir>/catalog.yaml`).
 
 ??? note "Auxiliary Parameters"
@@ -187,7 +185,10 @@ Below are the core arguments you’ll typically set. For all other options, expa
 Outputs are written under `--out-dir` with prefix `<img-id>`:
 
 - `<img-id>.pmtiles`: Final raster PMTiles.
-- `<img-id>_assets.json`: Asset JSON (`{"<img-id>": "<path to PMTiles>"}`) for `run_cartload2 --background-assets`.
+- `<img-id>_assets.json`: Asset JSON (`{"<img-id>": "<path to PMTiles>"}`) recording the layer. No packaging command reads it; use `--update-catalog` to add the image to a `catalog.yaml`.
 - Intermediates (kept): `<img-id>.georef.tif` (with georeferencing), then either `<img-id>.warped.tif` or, with orientation, `<img-id>.<rot90|vflip|hflip...>.tif` plus a `.dim.tsv` size file.
 - With `--ome2png`: `<img-id>.transform.png`, `<img-id>.transform.bounds.csv`, `<img-id>.transform.color.csv`, and a `.transform.done` flag (`.transform.skipped` when an image is skipped under `--skip-image-errors`).
 - Makefiles `<img-id>.mk` and `<img-id>.png2pmtiles.mk`; `<img-id>.pmtiles.yaml.done` after a catalog update.
+
+!!! info "Related guides"
+    - How to add an image from `run_together`: [Background Images](../vignettes/images.md).

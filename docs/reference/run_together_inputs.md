@@ -17,12 +17,13 @@ Whichever you use, the **platform profile** (`--platform <name>`) supplies the d
 
 Two shapes, depending on how your files are laid out.
 
+A **role** is the kind of input a file supplies: `transcript` (the molecule table), `xy` (cell centroids), `boundaries` (cell outlines), `clusters`, `mex` (a cell-by-gene matrix in 10x MEX format), and so on. Each role has a sample-sheet column of the same name and, for the common ones, a single-sample flag (table below).
+
 **A standard platform directory** — point `--in-dir` at it and the profile auto-detects every role inside:
 
 ```bash
 cartloader run_together --platform 10x_xenium \
-    --in-dir /data/sample1 --out-dir OUT \
-    --width 12 --n-factor 24
+    --in-dir /data/sample1 --out-dir OUT
 ```
 
 **Individually-named files** (not in a standard directory) — name each explicitly. Each flag is the CLI equivalent of a sample-sheet column:
@@ -45,18 +46,18 @@ cartloader run_together --platform merfish \
 | `--in-cell-boundary` | `boundaries` | Cell boundary polygons. |
 | `--in-cellxgene` | `cellxgene` | Cell×gene matrix CSV → converted to a MEX (drives cell clustering). |
 | `--geojson` | `geojson` | GeoJSON polygon(s) in µm; only transcripts inside are kept. See [Polygon filtering](#polygon-filtering). |
-| `--id` | `id` | Sample id. With `--out-dir` it defaults to **`rep1`** (the packaged directory and catalog id become `<out-dir basename>-rep1`); with `--out-root`, to the `in_dir` / `in_prefix` basename. |
+| `--id` | `id` | Sample id. With `--out-dir` it defaults to **`rep1`**; with `--out-root`, to the `in_dir` / `in_prefix` basename. The packaged directory and catalog id are `<out-dir basename>-<id>`, shortened to `<id>` when the out-dir basename is the id itself (always the case with `--out-root`); in a joint run every sample is `<out-dir basename>-<id>`. |
 
 `--in-dir` is just a one-row sample sheet with only `in_dir`; the explicit `--in-*` flags are a one-row sheet with those columns. Other roles (`clusters`, `mex`, `cell_tsv`, `gef`, …) have no single-sample flag: use a one-row sample sheet or a config (or a ready-made [`--list-*` file](#supplying-your-own-list-files)). Images use [`--image`](./run_together_images.md#inline-cli-image).
 
 ---
 ## Mode 2 — Multi-sample (sample sheet)
 
-A joint multi-sample run is a single-sample run with `--samples samples.tsv` in place of `--in-dir`. All rows share one `--out-dir`, so they train **one joint FICTURE model**. For the common case you only need `id` + `in_dir`:
+A joint multi-sample run is a single-sample run with `--samples samples.tsv` in place of `--in-dir`. All rows share one `--out-dir`, so they train **one joint FICTURE model**. For the common case you only need `id` + `in_dir`. The sheet is a tab-separated file with a header row; the columns below are aligned with spaces only for display. Use real tab characters in your own file:
 
 ```bash
 cartloader run_together --platform 10x_xenium \
-    --samples samples.tsv --out-dir OUT --width 12 --n-factor 24 -j 8
+    --samples samples.tsv --out-dir OUT -j 8
 ```
 
 ```
@@ -83,11 +84,11 @@ Columns map to per-sample **input roles**. Every column is optional except that 
 | `boundaries` (`cell_boundary`, `cell_boundaries`) | boundaries | Cell boundary polygons. |
 | `clusters` | clusters | External cluster labels. |
 | `mex` (`mex_dir`) | mex | MEX directory. Or give the explicit triple `mex_bcd` / `mex_ftr` / `mex_mtx` when one directory does not apply. |
-| `cellxgene` (`cell_by_gene`) | cellxgene | Cell×gene matrix CSV (e.g. MERSCOPE `cell_by_gene.csv`) → converted to a MEX that drives cell clustering (works without boundaries). Converted only for a sample that goes through ingest, and not on `cosmx_smi` / `stereoseq`. |
+| `cellxgene` (`cell_by_gene`) | cellxgene | Cell×gene matrix CSV (e.g. MERSCOPE `cell_by_gene.csv`) → converted to a MEX that drives cell clustering (works without boundaries). Converted only for a sample that goes through ingest, and not on `cosmx_smi` / `10x_atera` / `stereoseq`. |
 | `gef` / `cellbin_gef` | gef, cellbin_gef | Stereo-seq binary GEFs, when they do not match `in_prefix` + the standard suffix. |
 | `cell_tsv` | cell_tsv | A standalone pixel TSV with a header row `X  Y  gene  count  cell_id` (columns read by name) that supplies cell counts on its own (Stereo-seq cell bins). |
 | `dapi` | — | One DAPI **OME-TIFF** → a colorized `dapi` layer. A name ending in `morphology.ome.tif` (Xenium's z-stack, any prefix) is imported with `--use-middle-page --high-memory`. A value not ending in `.ome.tif`/`.ome.tiff` is imported without OME→PNG conversion and has no georeferencing source; give such images through [`--images`](./run_together_images.md) with `um_per_pixel` instead. |
-| `hne` | — | H&E image. On Visium HD it gets the profile's scale handling (see [Visium HD](./platforms/visium_hd.md)); elsewhere it is a plain `rgb` layer, which needs an `.ome.tif` (scale read from its metadata) or, as on Seq-Scope, a profile `image_defaults` that supplies the bounds. Otherwise use `--images` with the georeferencing fields. Used as given (not resolved against `in_dir`) on Visium HD. |
+| `hne` | — | H&E image. On Visium HD it gets the profile's scale handling (see [Visium HD](./platforms/visium_hd.md)), and its orientation is set in the config's top-level `hne` block (see [Top-level keys](#top-level-keys)); elsewhere it is a plain `rgb` layer, which needs an `.ome.tif` (scale read from its metadata) or, as on Seq-Scope, a profile `image_defaults` that supplies the bounds. Otherwise use `--images` with the georeferencing fields. Used as given (not resolved against `in_dir`) on Visium HD. |
 | `tissue` | — | The sample's tissue, used by `--anno-deep` (falls back to `--tissue`). |
 | `geojson` | — | GeoJSON polygon(s) in µm; only transcripts inside are kept. Leave unset (`` / `-` / `.` / `NA`) for samples that need no filtering. See [Polygon filtering](#polygon-filtering). |
 
@@ -109,7 +110,7 @@ Each sample gets its transcripts from exactly one source:
 |--------|-----------|
 | **`transcript`** (`--in-transcript`) — an already-ingested TSV; ingest is skipped | every platform |
 | **`raw_transcript`** (`--raw-transcript`) — a raw CSV/TSV ingested by `sge_convert` | platforms that ingest a transcript CSV: `10x_xenium`, `merfish`, `seqscope` (raw per-molecule TSV), `generic` |
-| **`in_dir`** — the platform's raw directory | `10x_xenium`, `10x_visium_hd`, `cosmx_smi`, `merfish`, `seqscope` (the MEX directory); `generic` (a `transcripts.tsv.gz` inside it) |
+| **`in_dir`** — the platform's raw directory | `10x_xenium`, `10x_atera` (the bundle with the `*.zarr.zip` files), `10x_visium_hd`, `cosmx_smi`, `merfish`, `seqscope` (the MEX directory); `generic` (a `transcripts.tsv.gz` inside it) |
 | **`in_prefix`** or a **`gef`** column | `stereoseq` |
 | **`mex`** — the MEX directory | `illumina` |
 
@@ -151,12 +152,18 @@ When input **columns** are non-standard, name them (CLI, or the `ingest` / `role
 !!! note "Boundary files for polygon rendering"
     The cell-polygon layer is built by `run_cartload2` → `run_boundaries2pmtiles`, which expects a comma-separated file whose first three columns are `cell_id`, `vertex_x`, `vertex_y` (vertices grouped by cell, µm). The `--colname-boundary-*` overrides do not reach this step.
 
-!!! note "Transcript that already carries a `cell_id` column (rare)"
-    If your raw transcript CSV already has a per-molecule cell-id column, name it with
-    `--colname-transcript-cell <name>` (or `ingest.csv_colname_cell` in `--config`).
-    The column is carried through ingest to transcript column 5 and used directly for
-    cell analysis, skipping `spatula tsv-add-cell-id`. A `cellxgene` MEX, if also
-    present, still drives the clustering.
+!!! note "Transcript that already carries a cell-id column"
+    `--colname-transcript-cell <name>` (or `ingest.csv_colname_cell` in `--config`) names a
+    per-molecule cell-id column of the raw transcript. Ingest carries it to transcript
+    column 5, ahead of any other carried column. What else is needed depends on the platform:
+
+    | Platform | What to give |
+    |---|---|
+    | `merfish` | Nothing, when **every** raw transcript has a `cell_id` column and no sample gives boundaries or a cell-by-gene matrix: the column is picked up automatically (a `NOTE:` says so). Otherwise `--colname-transcript-cell <name>` assigns cells from the column in every sample, skipping `spatula tsv-add-cell-id`; a `cellxgene` matrix, if present, still drives the clustering. |
+    | `generic` | Both `--colname-transcript-cell <name>` (carries the column) **and** `--colname-cell <name>` (turns the cell analysis on). Either alone prints a `WARNING:`, and with only `--colname-transcript-cell` no cell analysis is planned. |
+    | `10x_xenium` | Nothing: the profile carries `cell_id` by default (`ingest.csv_colnames_others`). |
+
+    The cell analysis ignores the "no cell" ids `UNASSIGNED`, `NA`, `0` and `-1`.
 
 ---
 ## FICTURE mode (de-novo vs. projection)
@@ -174,7 +181,7 @@ Independent of how inputs are specified, the CLI selects the base FICTURE work. 
 
 === "Projection-only"
 
-    Reuse **already-trained** models — no LDA training runs. Point `--project-models` at one or more **existing FICTURE directories**; `run_together` reads each `ficture.params.json` and re-projects every model it lists onto the current data (at `--width` if given, else each model's training width). The profile's training entry is dropped.
+    Reuse **already-trained** models — no LDA training runs. Point `--project-models` at one or more **existing FICTURE directories** (comma-separated): the `fic/` directory of an earlier `run_together` output, or that output directory itself. `run_together` reads each directory's `ficture.multi.params.json` (else `ficture.params.json`) and re-projects every model it lists onto the current data (at `--width` if given, else each model's training width). Model files are resolved relative to that directory. The profile's training entry is dropped.
 
     ```bash
     cartloader run_together --platform 10x_xenium --in-dir IN --out-dir OUT \
@@ -182,6 +189,17 @@ Independent of how inputs are specified, the CLI selects the base FICTURE work. 
     ```
 
     Ingest still runs (the *data* is current); only training is skipped.
+
+    The run stops at planning time (also with `--dry-run`) if a listed model file is missing, or if two directories list the same model id, since each model is projected into `OUT/fic/<model id>.*`.
+
+    To reuse **only some** of the models, leave out `--project-models` and list them in a `--config` whose `ficture` block uses `replace` with `mode: project` entries (see [FICTURE analyses](#ficture-analyses)). Give `n_factor` yourself, since it is not read from the model file:
+
+    ```json
+    { "ficture": { "replace": [
+        { "id": "t12_f48", "mode": "project", "model": "/prev/run/fic/t12_f48.model.tsv",
+          "width": 12, "n_factor": 48 }
+    ] } }
+    ```
 
 === "No factor analysis"
 
@@ -204,9 +222,32 @@ cartloader run_together --platform seqscope --in-dir IN --out-dir OUT --no-fictu
 
 Config equivalent: top-level `"segment_10x": true` or `{ "widths": "12,24" }` (a CLI flag wins). The directories are recorded under `mex` in the per-sample `ficture.params.json` and in `ficture.multi.params.json`; see [`run_ficture2_multi --segment-10x`](./run_ficture2_multi.md#actions).
 
-**Tiling** (run-wide, rarely needed): `--tile-size` and `--tile-buffer` are forwarded to `run_ficture2_multi` (punkst `multisample-prepare`). punkst rejects a tile size under 20× the *side* length (width / √3) of the widest hexagon, so the tile size is chosen automatically when unset: `500` µm, raised for wide hexagons to that minimum rounded up to 100 µm (`600` for width 48, `1200` for width 100), counting every analysis' widths and any `--segment-width-10x`. An explicit value below the minimum stops the run before planning. punkst recommends 50–100× the side length, so set a larger `--tile-size` if pixel-level decoding is poor at a wide width. The buffer is a per-tile line buffer, not a spatial size. Config equivalents: top-level `"tile_size"` / `"tile_buffer"` (a CLI flag wins).
+**Tiling** (run-wide, rarely needed). Before training, FICTURE cuts the data into square tiles. `--tile-size` and `--tile-buffer` are forwarded to `run_ficture2_multi` (punkst `multisample-prepare`).
 
-**Common decode overrides** (else profile / built-in default): `--exclude-feature-regex`, `--include-feature-list` / `--exclude-feature-list`, the `--ingest-*-feature-*` family, `--min-ct-per-feature-prepare` (default `1`, counted within each sample), `--min-ct-per-feature-hexagon` (default `20`), `--min-ct-per-unit-hexagon` (default `50`), `--min-ct-per-unit-train`, `--min-ct-per-unit-cell` / `--min-ct-per-feature-cell-sample`, and `--always-single-molecule` / `--never-single-molecule` (default: single-molecule **ON** for pixel FICTURE, **OFF** for cell decode). For these, an explicit CLI flag wins over a `--config`/profile value, which wins over the built-in default. Settings that do not follow that order: `resources.n_jobs` / `resources.threads` in a config win over `-j` / `--threads` (see [Mode 3](#mode-3-full-config-json)), and `--units-per-um` has no effect on `seqscope` or `10x_visium_hd` (see [Coordinate units](#coordinate-units-at-ingest)).
+- punkst rejects a tile size under 20× the *side* length (width / √3) of the widest hexagon.
+- When unset, the tile size is chosen automatically: `500` µm, raised for wide hexagons to that minimum rounded up to 100 µm (`600` for width 48, `1200` for width 100), counting every analysis' widths and any `--segment-width-10x`.
+- An explicit value below the minimum stops the run before planning.
+- punkst recommends 50–100× the side length, so set a larger `--tile-size` if the pixel decode is poor at a wide width.
+- The buffer is a per-tile line buffer, not a spatial size.
+- Config equivalents: top-level `"tile_size"` / `"tile_buffer"` (a CLI flag wins).
+
+```bash
+# Width 48 hexagons with larger tiles than the automatic 600 µm
+cartloader run_together --platform 10x_xenium --in-dir IN --out-dir OUT \
+    --width 48 --n-factor 24 --tile-size 2000
+```
+
+**Common decode overrides** (else profile / built-in default):
+
+- `--exclude-feature-regex`, `--include-feature-list` / `--exclude-feature-list`, and the `--ingest-*-feature-*` family (see [Feature filtering](#feature-filtering-two-independent-layers));
+- `--min-ct-per-feature-prepare` (default `1`, counted within each sample), `--min-ct-per-feature-hexagon` (default `20`), `--min-ct-per-unit-hexagon` (default `50`), `--min-ct-per-unit-train`;
+- `--min-ct-per-unit-cell` / `--min-ct-per-feature-cell-sample`;
+- `--always-single-molecule` / `--never-single-molecule` (default: single-molecule **ON** for pixel FICTURE, **OFF** for cell decode).
+
+For these, an explicit CLI flag wins over a `--config`/profile value, which wins over the built-in default. Settings that do not follow that order:
+
+- `resources.n_jobs` / `resources.threads` in a config win over `-j` / `--threads` (see [Mode 3](#mode-3-full-config-json));
+- `--units-per-um` has no effect on `10x_visium_hd` (see [Coordinate units](#coordinate-units-at-ingest)).
 
 ### Feature filtering: two independent layers
 
@@ -219,12 +260,12 @@ Feature filters come in two flavours that do **not** interact. Each takes a rege
 
 Pass `''` to either flag to disable its default; a profile or `--config` value overrides it.
 
-**1. Analysis (FICTURE) filters** — `--include-feature-list` / `--exclude-feature-list` / `--exclude-feature-regex`. These restrict the **factor model only** (`lda4hex --features`); the data — counts, pseudobulk, DE — keep every gene. `--include-feature-list` is the natural place for a highly-variable-gene set: the model is built on those genes, but all genes are still emitted afterwards.
+**1. Analysis (FICTURE) filters** — `--include-feature-list` / `--exclude-feature-list` / `--exclude-feature-regex`. There is no include *regex* at this level (config keys likewise: `include_feature_list`, `exclude_feature_list`, `exclude_feature_regex`); to keep only genes matching a pattern, write their names to a file and pass it as `--include-feature-list`. These restrict the **factor model only** (`lda4hex --features`); the data — counts, pseudobulk, DE — keep every gene. `--include-feature-list` is the natural place for a highly-variable-gene set: the model is built on those genes, but all genes are still emitted afterwards.
 
 | stage | affected |
 |---|---|
 | ingest, tiled transcripts, feature list, packaged tiles | **no** — every gene is kept |
-| pixel FICTURE: the LDA/projection **model** (and hence pixel decoding, which reads that model) | yes |
+| pixel FICTURE: the LDA/projection **model** (and hence the pixel decode, which reads that model) | yes |
 | cell clustering: the LDA is a projection onto the pixel model, so it inherits the same restriction | yes (via the model) |
 | cell **counts, pseudobulk, DE** | **no** — excluded/non-HVG genes stay in and reappear here |
 
@@ -234,9 +275,9 @@ Because the restriction lives in the model (not the counts), the cell **pseudobu
 
 **2. Ingest filters** — `--ingest-include-feature-list` / `--ingest-exclude-feature-list` / `--ingest-include-feature-regex` / `--ingest-exclude-feature-regex`. These drop features from the transcript TSV as it is written, so a filtered feature is gone from **everything** downstream: the feature list, the packaged tiles, the browser's gene list and every analysis. Use them for features that should not be part of the dataset at all (negative-control probes, blanks); use the analysis filters for features that should be visible but not drive the factorization.
 
-The ingest regex always replaces `sge_convert`'s per-platform default (e.g. Xenium's negative-probe pattern), so one pattern governs every platform.
+The ingest regex always replaces `sge_convert`'s per-platform default (e.g. Xenium's negative-probe pattern), so one pattern governs every platform. The exception is a MEX ingest (`10x_visium_hd`, `illumina`, Seq-Scope MEX input), which takes one filter of each polarity: an `--ingest-exclude-feature-list` then replaces the default regex, with `NOTE: the default ingest exclude regex is not applied on <platform>: ...`, and a list together with a regex you set yourself is an `ERROR:` at planning ([Troubleshooting](../faq/troubleshooting.md#feature-filter-combination)).
 
-- Applied by whichever step writes the transcript: `sge_convert`, `reformat_cosmx` (CosMx), and the Stereo-seq cell-bin conversion.
+- Applied by whichever step writes the transcript: `sge_convert`, `reformat_cosmx` (CosMx), `reformat_atera` (10x Atera), and the Stereo-seq cell-bin conversion.
 - Also applied to the **cell count matrices** (`mex2sptsv` / `pixel2sptsv`), so a MEX-derived cell source (a `cell_by_gene` matrix or an external `mex` role) — which never passes through `sge_convert` — drops the same technical artifacts. This is the *only* feature filter on the cell counts; the FICTURE filters deliberately are not applied there (see above), so the cell pseudobulk keeps every real gene.
 - **Ignored, with a warning, for a sample that supplies an already-ingested `transcript`** — that file is used as given. Filter it beforehand, or supply the raw input.
 - On the MEX-based platforms (`10x_visium_hd`, `seqscope`, `illumina`) filtering happens inside `spatula convert-sge`, which accepts only **one** include-type and **one** exclude-type filter; a list and a regex of the same polarity is an error there. Resolve them into one list with `cartloader feature_select`.
@@ -259,8 +300,8 @@ Normally you never set it: each platform's ingest preset knows its own conventio
 Ingest **detects which of the two** a StrataMap barcode file uses (a fractional coordinate means microns; otherwise the coordinate magnitude decides) and reports the value it picked, so both formats run correctly with no flag. `--units-per-um` overrides the detection; if the value you give contradicts the file, the run warns and uses yours.
 
 - Applied by `sge_convert`, in both of its routes (MEX via `spatula convert-sge`, CSV via `sge_format_generic`), so it covers every platform whose ingest is `sge_convert`. On `stereoseq` it also scales the cell-bin TSV, keeping the pixel and cell coordinates on one system.
-- **Not supported on `cosmx_smi`**, whose ingest (`reformat_cosmx`) writes the transcript TSV itself. Asking for it there is an error.
-- **No effect on `seqscope` from the CLI or `ingest.units_per_um`:** the profile's `ingest.extra_flags` already contains `--units-per-um 1000`, which comes later on the `sge_convert` command line and takes precedence. To change it, replace `ingest.extra_flags` in a config (see the [Seq-Scope page](./platforms/seqscope.md#coordinates-and-count-columns)).
+- **Not supported on `cosmx_smi` or `10x_atera`**, whose ingest (`reformat_cosmx`, `reformat_atera`) writes the transcript TSV itself. Asking for it there is an error.
+- **On `seqscope`** the profile's `ingest.extra_flags` contains `--units-per-um 1000`. A `--units-per-um` from the CLI or `ingest.units_per_um` replaces it: the profile's entry is dropped, so only your value is passed (see the [Seq-Scope page](./platforms/seqscope.md#coordinates-and-count-columns)).
 - **No effect on `10x_visium_hd`:** `sge_convert` replaces it with the value derived from `microns_per_pixel` in the scale factors JSON (`--scale-json`) that the profile passes.
 - **Ignored, with a warning, for a sample that supplies an already-ingested `transcript`** — that file is used as given, in microns.
 - Boundary/centroid files are **not** rescaled by this flag: they must already be in microns (see the platform pages).
@@ -286,7 +327,7 @@ Use it on coarse-resolution platforms whose molecules sit on a lattice rather th
 Like the ingest feature filters, this rewrites the data itself: the jittered coordinates are what every later stage reads — hexagons, FICTURE, the packaged tiles, the browser.
 
 - Applied by `sge_convert`, in both of its routes: `spatula convert-sge` for MEX input (`10x_visium_hd`, `seqscope`, `illumina`) and `sge_format_generic` for CSV input (`10x_xenium`, `merfish`, `stereoseq`'s bin1 GEM, `generic`). Jitter is in **microns**, applied after the input's units are converted.
-- **Not supported on `cosmx_smi`**, whose ingest (`reformat_cosmx`) writes the transcript TSV itself. Asking for it there is an error, not a silently dropped flag.
+- **Not supported on `cosmx_smi` or `10x_atera`**, whose ingest (`reformat_cosmx`, `reformat_atera`) writes the transcript TSV itself. Asking for it there is an error, not a silently dropped flag.
 - On `stereoseq` it covers the bin1 pixel transcript only; the cell-bin TSV (`convert_stereoseq_cellbin`) has no jitter option and stays on the original grid. The run warns when you ask.
 - **Ignored, with a warning, for a sample that supplies an already-ingested `transcript`** — that file is used as given.
 
@@ -347,7 +388,7 @@ Dict values are **deep-merged** into the profile; other values replace it, excep
 | `segment_10x`, `tile_size`, `tile_buffer`, `min_ct_per_feature_prepare` | As `--segment-10x` / `--segment-width-10x`, `--tile-size`, `--tile-buffer`, `--min-ct-per-feature-prepare`. |
 | `image_defaults` | Fallback image settings; see [Image Modalities](./run_together_images.md#fields). |
 | `image_transform` | `{ "column": ..., "flag": ... }`: the platform transform column of image rows (MERSCOPE: `merfish_csv` → `--micron2pixel-csv`). |
-| `hne` | Settings for a sample's `hne` image (Visium HD profile: `georef_plain`, `um_per_pixel_json`, `um_per_pixel_key`, `out_id`). |
+| `hne` | Settings for a sample's `hne` image (Visium HD profile: `georef_plain`, `um_per_pixel_json`, `um_per_pixel_key`, `out_id`). Also takes the orientation keys `rotate` (`90`, `180`, `270`), `flip_vertical`, `flip_horizontal` and `swapxy` (shorthand for `rotate` 90 plus `flip_vertical`; not combinable with them), e.g. `{ "hne": { "rotate": 90 } }`; the block is merged with the profile's, so its scale settings stay. See [Image Modalities](./run_together_images.md). |
 | `squares` | Visium HD square-bin imports, a list of `{ "subdir", "bin_size", "suffix" }`. |
 | `cell_import` | Visium HD segmented-cell import, `{ "detect_dir", "suffix" }`. |
 | `publish` | Accepted but not read (publishing is CLI-only); a non-empty block prints a `WARNING:`. |
@@ -358,17 +399,18 @@ Dict values are **deep-merged** into the profile; other values replace it, excep
 
 | Key | Meaning |
 |-----|---------|
-| `method` | `sge_convert` (default), `reformat_cosmx`, or `stereoseq`. |
+| `method` | `sge_convert` (default), `reformat_cosmx` (CosMx), `reformat_atera` (10x Atera), or `stereoseq`. |
 | `sge_platform` | `sge_convert --platform` (default: the profile name). |
 | `units_per_um`, `jitter_xy` | As `--units-per-um`, `--jitter-xy` (the CLI wins). |
 | `autodetect` | List of `{ "file", "flag" }`: raw transcript candidates under `in_dir`; the first that exists is used. |
 | `inputs` | Flag → path under `in_dir` (`sge_convert`), or flag → glob (`reformat_cosmx`; `null` drops that input). |
 | `input_roles` | Flag → role whose path is passed (Illumina: `--in-mex` ← `mex`). |
-| `in_dir_flag` | Flag that receives `in_dir` itself (Seq-Scope: `--in-mex`); skipped when the sample has a `raw_transcript`. |
+| `in_dir_flag` | Flag that receives `in_dir` itself (Seq-Scope: `--in-mex`; 10x Atera: `--in-dir` of `reformat_atera`); skipped when the sample has a `raw_transcript`. |
 | `raw_input_flag` | Flag that receives `raw_transcript` (default `--in-csv`). |
-| `produces` | `reformat_cosmx`: output suffix per role (`transcript`, `xy`, `boundaries`). |
+| `produces` | `reformat_cosmx` / `reformat_atera`: output suffix per role (`transcript`, `xy`, `boundaries`, `clusters`). A key that is not a role (10x Atera: `clusters_azimuth_fine`, `alias_azimuth_fine`, …) names an extra output that a cell analysis can draw on with `role_from` / `alias_from`. |
 | `csv_colnames` | `{ "x", "y", "feature", "count" }` raw transcript columns (the `--colname-transcript-*` flags). |
 | `csv_colname_cell` | As `--colname-transcript-cell`. |
+| `csv_colname_cell_auto` | A cell-id column to look for in the raw transcript; it is used as `csv_colname_cell` when every raw transcript has it and no sample supplies boundaries or a cell-by-gene matrix (MERFISH profile: `cell_id`). `--colname-transcript-cell none` turns it off. |
 | `csv_colnames_others` | Extra raw columns carried into the transcript TSV (Xenium: `cell_id`, `z_location`, …). |
 | `assign_cell_id` | `true`, or `{ "expand_um", "colname_x", "colname_y" }`: run `spatula tsv-add-cell-id` for samples with `boundaries` (`colname_x`/`colname_y` are the transcript's columns, default `X`/`Y`; `expand_um` assigns an outside-all-cells transcript to the nearest cell within that distance). |
 | `cellxgene_blank_prefix` | `convert_cellxgene --blank-prefix` (its default: `Blank`). |
@@ -431,7 +473,87 @@ Each entry is either de-novo or a projection:
 
 `ficture_defaults` (e.g. `decode_scale`, `min_ct_per_feature_hexagon`, `min_ct_per_unit_hexagon`, `min_ct_per_unit_train`) apply to **every** analysis, including projections; per-entry keys win. `cell_defaults` does the same for `cell_analyses` entries (`min_ct_per_unit_cell`, `min_ct_per_feature_cell_sample`).
 
+A `ficture` entry has no `extra_flags`: `run_ficture2_multi` options other than those in the table above are not settable from `run_together` (see [Not settable from run_together](./run_together.md#not-settable-from-run_together)).
+
 ### `cell_analyses`
+
+A **cell analysis** groups molecules by the cell they fall in, clusters the cells, and decodes them against a FICTURE model. Each one becomes its own factor (layer) in the catalog. Every platform profile defines its own cell analyses; on Xenium, for example, `cartloader` clusters the cells itself and `xeniumranger` uses the clusters Xenium Ranger computed.
+
+#### Common tasks
+
+Each example is a `--config` file added to an ordinary command, e.g.
+
+```bash
+cartloader run_together --platform 10x_xenium --in-dir /data/xenium/outs \
+    --out-dir /work/xenium-lung --config cells.json
+```
+
+An entry whose `id` matches a profile analysis is merged into it; a new `id` adds an analysis (see [List assembly rule](#list-assembly-rule-append-by-default-keyed-by-id)).
+
+=== "Change the Leiden resolution"
+
+    Any `run_ficture2_multi_cells` option can be added to one analysis with `extra_flags`. A lower `--leiden-resolution` (its default is `1.0`) gives fewer, larger clusters:
+
+    ```json
+    { "cell_analyses": [
+        { "id": "cartloader", "extra_flags": ["--leiden-resolution 0.5"] }
+    ] }
+    ```
+
+=== "Decode against a chosen model"
+
+    By default every cell analysis projects the model with the largest factor count (`t12_f48` with the default `12,24,48`). `model_id` picks another one:
+
+    ```json
+    { "cell_analyses": [
+        { "id": "cartloader", "model_id": "t12_f24" }
+    ] }
+    ```
+
+=== "Run only one analysis"
+
+    `replace` discards the profile's list, so only the entries given run. On Xenium, this keeps the `cartloader` analysis and drops `xeniumranger`:
+
+    ```json
+    { "cell_analyses": { "replace": [
+        { "id": "cartloader", "uses": ["boundaries", "xy"] }
+    ] } }
+    ```
+
+    Copy the `uses` of the analysis you keep from the platform's profile (`assets/run_together_profiles/<platform>.json`).
+
+=== "Rename a layer"
+
+    `name` sets the label shown for the layer; the id and file names stay:
+
+    ```json
+    { "cell_analyses": [
+        { "id": "xeniumranger", "name": "Xenium Ranger graph-based clusters" }
+    ] }
+    ```
+
+=== "Use published cell types"
+
+    A table of cell ids and string labels replaces the Leiden clusters of a new analysis (details in [Cell labels from a metadata table](#cell-labels-from-a-metadata-table-metadata)):
+
+    ```json
+    { "cell_analyses": [
+        { "id": "published", "name": "Published cell types",
+          "metadata": "/work/annot/published.tsv" }
+    ] }
+    ```
+
+=== "Add a t-SNE"
+
+    Only the UMAP is made by default. `--tsne` adds a t-SNE for one analysis:
+
+    ```json
+    { "cell_analyses": [
+        { "id": "cartloader", "extra_flags": ["--tsne"] }
+    ] }
+    ```
+
+#### How an analysis is chosen and configured
 
 Cell-level decode is **platform-default and automatic**: an analysis runs whenever a sample provides its required roles. A sample contributes when it has **every** role in `uses` **and** (if present) **at least one** role in `any_uses`; roles in `optional_uses` are added to the decode when available.
 
@@ -449,7 +571,9 @@ Cell-level decode is **platform-default and automatic**: an analysis runs whenev
 | `model_id` | FICTURE model to decode against (default: the largest-factor model). |
 | `min_ct_per_unit_cell`, `min_ct_per_feature_cell_sample` | Per-analysis `run_ficture2_multi_cells` thresholds (else `cell_defaults`, else `--min-ct-per-unit-cell` / `--min-ct-per-feature-cell-sample`). The per-feature one defaults to `0` (no filter): the cell analyses project the pixel model, whose genes are set by `min_ct_per_feature_hexagon`. |
 | `lists` | Ready-made `--list-*` files for this analysis, role → path (see below). |
-| `extra_flags` | Raw flags appended to this analysis's `run_ficture2_multi_cells` call (e.g. `["--zero-based-clust-id"]`, `["--tsne"]`). |
+| `extra_flags` | Raw flags appended to this analysis's `run_ficture2_multi_cells` call (e.g. `["--zero-based-clust-id"]`, `["--tsne"]`, `["--leiden-resolution 0.5"]`). Any option of that command can be given here. Write one string per option, with its value in the same string, as the built-in profiles do. |
+| `role_from` | Role → a named output of a reformat ingest (an `ingest.produces` key that is not a role), so one platform can feed the same role to several analyses from different files. 10x Atera: `{ "clusters": "clusters_azimuth_fine" }`. A sample without that output lacks the role for this analysis. A key that the ingest does not produce stops the run. |
+| `alias_from` | A named output of a reformat ingest used as this analysis's `alias` (10x Atera: `alias_azimuth_fine`, the labels of the Azimuth cell types). |
 | `name` | Display name in the catalogs (below). |
 | `alias` | Companion cluster-label file (below). |
 | `metadata` | A per-cell table of externally assigned cluster labels (TSV or CSV, optionally `.gz`) that replaces the analysis's Leiden clusters; see [Cell labels from a metadata table](#cell-labels-from-a-metadata-table-metadata). |
@@ -463,13 +587,20 @@ A **`multi_import`** analysis (e.g. Xenium's `xeniumranger` → `import_xenium_c
 
 TSNE manifolds are **not** generated by default (only UMAP is; nothing downstream reads TSNE, and it is slow on large datasets). To add them for an analysis, pass `"extra_flags": ["--tsne"]`.
 
+#### Display name (`name`)
+
 `name` sets the factor's human-readable **`name:`** in `catalog.yaml` and `multi-catalog.yaml` — the label shown for the layer. The factor **`id`** is unchanged (it still names every file and asset key), so this is purely cosmetic:
 
 ```jsonc
 { "id": "published", "name": "Published cell types (Banovich 2025)", "uses": ["boundaries", "xy"] }
 ```
 
-Without it, a cell analysis displays its bare id (`published`), and the multi-catalog's cell factors carry no `name` at all. The name is written after packaging, into the shared multi-catalog and every contributing sample's catalog. Plain text only — quotes, `$`, backticks, backslashes and newlines are rejected up front, since the name travels through a generated make recipe. Unrelated to `alias`, which points a factor at a companion factor-label TSV.
+- Without it, a cell analysis displays its bare id (`published`), and the multi-catalog's cell factors carry no `name` at all.
+- The name is written after packaging, into the shared multi-catalog and every contributing sample's catalog.
+- Plain text only: quotes, `$`, backticks, backslashes and newlines are rejected up front, since the name travels through a generated make recipe.
+- It is unrelated to `alias`, which points a factor at a companion factor-label TSV.
+
+#### Cluster labels (`alias`)
 
 `alias` names a companion **cluster-label file** for the analysis — one label per cluster id:
 
@@ -484,7 +615,11 @@ cluster	annotation
 3	IN
 ```
 
-Two columns, cluster id then label, with an optional header; tab-, comma- or whitespace-separated (a label may contain spaces unless the file is comma-separated). The ids use **the same numbering as the analysis's cluster files**: 1-based for supplied cluster labels, unless the analysis passes `--zero-based-clust-id` in `extra_flags`, in which case they are 0-based. A Leiden analysis clusters on demand, so its alias ids are 0-based, matching the packaged output. At planning time the file is validated (integer ids at or above the base, no duplicates, non-empty labels) and rewritten to the packaged layout (`index<TAB>alias`, 0-based) as `<out_dir>/tsv/alias.<analysis_id>.tsv`. After packaging it is deployed as `<analysis_id>-alias.tsv` and recorded under the factor's `alias` key in the multi-catalog and every contributing sample's catalog. A factor that carries `alias` is skipped by the AI annotation stage (`--anno` / `--anno-deep`), so curated labels are not overwritten.
+- **Format.** Two columns, cluster id then label, with an optional header; tab-, comma- or whitespace-separated (a label may contain spaces unless the file is comma-separated).
+- **Numbering.** The ids use **the same numbering as the analysis's cluster files**: 1-based for supplied cluster labels, unless the analysis passes `--zero-based-clust-id` in `extra_flags`, in which case they are 0-based. A Leiden analysis clusters on demand, so its alias ids are 0-based, matching the packaged output.
+- **Checks.** At planning time the file is validated (integer ids at or above the base, no duplicates, non-empty labels) and rewritten to the packaged layout (`index<TAB>alias`, 0-based) as `<out_dir>/tsv/alias.<analysis_id>.tsv`.
+- **Where it ends up.** After packaging it is deployed as `<analysis_id>-alias.tsv` and recorded under the factor's `alias` key in the multi-catalog and every contributing sample's catalog.
+- **AI annotation.** A factor that carries `alias` is skipped by the AI annotation stage (`--anno` / `--anno-deep`), so curated labels are not overwritten.
 
 If your labels are strings in a per-cell table rather than integer cluster ids, use [`metadata`](#cell-labels-from-a-metadata-table-metadata) instead: it writes the cluster files and the alias for you (and cannot be combined with `alias`).
 
@@ -612,3 +747,8 @@ Rows for sample ids that are not in the run are ignored, with one warning per ta
 - [Image Modalities](./run_together_images.md) — how to attach DAPI/H&E/protein images.
 - [Supported Platforms](./supported_platforms.md) and the per-platform pages.
 - Guides: [single sample](../vignettes/pipelines/run_together.md), [multiple samples](../vignettes/pipelines/run_together_multi.md).
+
+!!! info "Related guides"
+    - The terms used on this page: [How the Pipeline Works](../vignettes/concepts.md).
+    - Recipes that use these config keys: [Customizing a Run](../vignettes/customize.md).
+    - Input not detected or an unknown config key: [Troubleshooting](../faq/troubleshooting.md).

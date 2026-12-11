@@ -1,19 +1,40 @@
 # Why use Multi‑Sample FICTURE Analysis?
 
-**`CartLoader` supports analyzing ≥2 samples in three ways**:
+When you have two or more samples, the main question is whether they should **share one set of factors**. A factor is a spatial gene-expression program learned by FICTURE; a model is a set of factors. If each sample gets its own model, factor 7 in one sample has nothing to do with factor 7 in another, and comparing samples means matching factors by hand afterwards.
 
-- **A joint `run_together` run** ([`--samples`](../vignettes/pipelines/run_together_multi.md)): lists the samples in a sheet and trains one shared model across all of them, then packages each sample against it. This is the recommended way; internally it uses `run_ficture2_multi`.
-- **Multi‑sample FICTURE analysis with the individual commands** ([`run_ficture2_multi`](../reference/run_ficture2_multi.md)): the same joint model, run step by step.
-- **SGE stitch + single‑sample analysis** ([`sge_stitch`](../reference/sge_stitch.md) → [`run_ficture2`](../reference/run_ficture2.md)): stitch multiple SGEs into a single mosaic, then train one model on that mosaic.
+## Four ways to handle several samples
 
-For unrelated samples that should **not** share a model, use `run_together --out-root` instead: each sample gets its own independent model.
+Three of them are forms of `run_together`: a **joint model** (`--samples` with `--out-dir`), **independent models** (`--samples` with `--out-root`), and **projection** of an existing model (`--project-models`). The table that compares them, with commands, the sheet format and a worked example, is in the Multiple Samples guide: [Choose how the samples relate](../vignettes/pipelines/run_together_multi.md#1-choose-how-the-samples-relate).
 
-**What to expect**
+The fourth is to **stitch the samples into one mosaic** with [`sge_stitch`](../reference/sge_stitch.md) and give the stitched transcript file to `run_together --in-transcript`. Use it for pieces that must share one coordinate frame, for example adjacent tiles of one large section. One model is trained on the mosaic.
 
-- Shared factors/comparability: a joint model learns a cohort‑wide latent basis and returns per‑sample decodes for direct comparison. The stitch approach yields a single model over the merged mosaic; useful when you need a unified coordinate system (e.g., tiling adjacent sections).
-- Efficiency and scale: a joint model fits once for the cohort and decodes per sample, avoiding repeated runs and post‑hoc alignment. Stitching can be simpler for mosaics but often increases I/O and memory due to very large merged files.
+## What to expect from a joint model
 
-**Recommendation**
+- **Comparable factors.** The model learns one set of factors across the cohort, shares one colour per factor, and returns a pixel decode per sample, so the same factor can be compared directly between samples.
+- **One training run.** The model is fitted once for the cohort; each sample is then decoded against it. There is no post-hoc matching of factors between separate runs.
+- **Separate outputs.** Each sample is still packaged in its own self-contained folder, linked by a `multi-catalog.yaml`, so samples can be viewed together or shared one at a time.
 
-- Prefer a joint `run_together` run (or `run_ficture2_multi`) for most cohorts: clean per‑sample outputs and better computational efficiency. Use stitching when a single shared coordinate frame is required.
-- If you choose stitching, plan for higher resource usage (RAM, disk, and I/O). Large mosaics can be slow to generate and train on, and may require substantially more memory and temporary storage than per‑sample runs.
+## Limits to know before choosing
+
+- **One platform per run.** `--platform` applies to every sample in the sheet, so one joint model cannot mix data from different platforms.
+- **Genes missing from a sample.** By default a gene must be detected in every sample to enter the joint model (`--min-ct-per-feature-prepare 1`). With different gene panels, the model uses only the shared genes; pass `--min-ct-per-feature-prepare 0` to keep every gene. Genes left out of the model remain in the data and the browser.
+- **Adding samples later retrains.** Adding a row to a finished joint run retrains the model on all samples, so factor numbers and colours can change. To keep the earlier factors fixed, project them onto the new samples instead.
+- **Stitching costs more.** A stitched mosaic is one very large input. Plan for more memory, disk and I/O than for a joint run over the same samples, and expect it to be slower to build and train on.
+
+## Recommendation
+
+- Use a **joint model** for most cohorts of related samples.
+- Use **`--out-root`** for samples that should not influence each other.
+- Use **projection** when the factors already exist and must not change.
+- Use **stitching** only when a single shared coordinate frame is required.
+
+See also:
+
+- [Multiple Samples guide](../vignettes/pipelines/run_together_multi.md)
+- [How the Pipeline Works](../vignettes/concepts.md)
+- [Specifying Inputs: the sample sheet](../reference/run_together_inputs.md)
+
+!!! info "Related guides"
+    - Reading a joint result: [Understanding Your Results](../vignettes/results.md).
+    - Sharing it: [Share and Publish](../vignettes/publish.md).
+    - A failed sample: [Troubleshooting](./troubleshooting.md).

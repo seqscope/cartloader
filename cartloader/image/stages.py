@@ -127,9 +127,9 @@ def _read_png_size(image_path: str) -> tuple[int, int]:
 
 
 def _get_image_size(image_path: str) -> tuple[int, int]:
-    """Return (width, height) of a TIF or PNG image without relying on gdal."""
+    """Return (width, height) of a TIFF (.tif/.tiff/.btf/.tf8, incl. BigTIFF) or PNG image without relying on gdal."""
     ext = os.path.splitext(image_path)[1].lower()
-    if ext in {".tif", ".tiff"}:
+    if ext in {".tif", ".tiff", ".btf", ".tf8"}:
         with tifffile.TiffFile(image_path) as tif:
             page = tif.pages[0]
             return int(page.imagewidth), int(page.imagelength)

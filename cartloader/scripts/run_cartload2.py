@@ -32,11 +32,7 @@ def parse_arguments(_args):
 
     inout_params = parser.add_argument_group("Input/Output Parameters", "Primary input and output locations")
     inout_params.add_argument('--out-dir', type=str, required=True, help='Output directory (PMTiles, assets JSON, and catalog YAML)')
-    inout_params.add_argument('--sge-dir', type=str, help='Path to SGE directory produced by "cartloader sge_convert"; must include SGE files and an assets JSON (see --in-sge-assets)')
-    inout_params.add_argument('--fic-dir', type=str, help='Path to FICTURE results directory produced by "cartloader run_ficture2"; must include FICTURE results and a parameter JSON (see --in-fic-params)')
-    inout_params.add_argument('--cell-assets', type=str, nargs="+", default=[], help='Optional list of cell asset JSON/YAML files produced by import_xenium_cell or import_visiumhd_cell')
-    inout_params.add_argument('--background-assets', type=str, nargs="+", default=[], help='Optional list of background asset specs (JSON/YAML or inline id:path or id1:id2:path)')
-    inout_params.add_argument('--square-assets', type=str, nargs="+", default=[], help='Optional list of square asset JSON/YAML files produced by import_visiumhd_square')
+    inout_params.add_argument('--fic-dir', type=str, required=True, help='Path to FICTURE results directory produced by "cartloader run_ficture2_multi"; must include FICTURE results and a parameter JSON (see --in-fic-params)')
 
     key_params = parser.add_argument_group("Key Parameters", "Metadata")
     key_params.add_argument('--id', type=str, required=True, help='Identifier for the output assets; avoid whitespace (use "-" instead of "_")')
@@ -44,7 +40,6 @@ def parse_arguments(_args):
     key_params.add_argument('--desc', type=str, help='Short description of the output assets')
 
     aux_params = parser.add_argument_group("Auxiliary Parameters", "Advanced settings; defaults work for most cases")
-    aux_params.add_argument('--in-sge-assets', type=str, default="sge_assets.json", help='File name of a SGE assets JSON/YAML under --sge-dir, providing paths to transcript, feature, minmax files (default: sge_assets.json)')
     aux_params.add_argument('--in-fic-params', type=str, default="ficture.params.json", help='File name of FICTURE params JSON/YAML under --fic-dir, providing FICTURE parameters (default: ficture.params.json)')
     aux_params.add_argument('--in-cell-params', type=str, nargs="+", default=[], help='Optional list of FICTURE cell parameter JSON/YAML files produced by run_ficture2_multi_cells')
     aux_params.add_argument('--out-fic-assets', type=str, default="ficture_assets.json", help='File name of output JSON/YAML for FICTURE asset metadata under --out-dir (default: ficture_assets.json)')
@@ -59,13 +54,11 @@ def parse_arguments(_args):
     aux_params.add_argument('--replace-features', type=str, default=None, help='Path to a shared feature list (e.g. multi.features.tsv from the FICTURE multi output). When set, a header-normalized copy (multi.features.rehdr.tsv) is written and used as --in-features when packaging point PMTiles, so gene-to-bin assignment is identical across all batches that share this feature list (default: use the per-dataset feature list)')
     aux_params.add_argument('--in-bin-json', type=str, default=None, help='Optional precomputed gene->bin assignment JSON (spatula assign-feature2bin output / _bin_counts.json). When set, it is forwarded to run_tsv2pmtiles so point PMTiles reuse this shared assignment instead of deriving one from the per-sample feature list. Typically supplied by run_cartload2_multi so all samples share one gene-to-bin assignment and one unified counts view. Takes precedence over --replace-features for point binning.')
     aux_params.add_argument('--out-molecules-id', type=str, default='genes', help='Base name for output molecules PMTiles files (no directory)')
-    aux_params.add_argument('--max-join-dist-um', type=float, default=0.1, help='Max distance (in µm) to associate molecules with decoded pixels (default: 0.1)')
-    aux_params.add_argument('--join-tile-size', type=float, default=500, help='Tile size (in µm) when joining molecules with decoded pixels (default: 500)')
     aux_params.add_argument('--bin-count', type=int, default=50, help='Number of bins when splitting input molecules (default: 50)')
     aux_params.add_argument('--point-min-zoom', type=int, default=10, help='Minimum zoom for direct point PMTiles pyramid building (default: 10)')
     aux_params.add_argument('--point-max-zoom', type=int, default=18, help='Maximum zoom for direct point PMTiles export (default: 18)')
-    aux_params.add_argument('--max-point-tile-bytes', type=int, default=1000000, help='Maximum tile size of points in bytes for tippecanoe/PMTiles (default: 1000000)')
-    aux_params.add_argument('--max-point-feature-counts', type=int, default=100000, help='Maximum features of points per tile for tippecanoe/PMTiles (default: 100000)')
+    aux_params.add_argument('--max-point-tile-bytes', type=int, default=3000000, help='Maximum tile size of points in bytes for tippecanoe/PMTiles (default: 3000000)')
+    aux_params.add_argument('--max-point-feature-counts', type=int, default=300000, help='Maximum features of points per tile for tippecanoe/PMTiles (default: 300000)')
     aux_params.add_argument('--bin-pmtiles-from-joined', action='store_true', default=False, help='Legacy: build the per-bin molecule PMTiles ([out-molecules-id]_bin*.pmtiles) from the factor-joined molecules, so they also carry every FICTURE factor/probability column. By default they are built from the tiled transcripts (<sample>.tiled.tsv) and carry its columns only (X, Y, feature, count and any extra transcript columns such as cell_id); the factor columns are in [out-molecules-id]_all.pmtiles. No effect without decoded factors')
     aux_params.add_argument('--polygon-min-zoom', type=int, default=10, help='Minimum zoom of the hexagon and cell-boundary PMTiles built with --pmtiles-ficture2 (default: 10)')
     aux_params.add_argument('--polygon-max-zoom', type=int, default=18, help='Maximum zoom of the hexagon and cell-boundary PMTiles built with --pmtiles-ficture2 (default: 18)')
@@ -85,8 +78,6 @@ def parse_arguments(_args):
     aux_params.add_argument('--tmp-dir', type=str, help='Temporary directory (default: <out_dir>/tmp). Also passed to punkst tile-op as --temp-dir for its spill files')
     aux_params.add_argument('--keep-intermediate-files', action='store_true', default=False, help='Keep intermediate files instead of cleaning up')
     # img
-    aux_params.add_argument('--transparent-below', type=int, help='Set pixels below this value to transparent for dark background (range: 0~255)')
-    aux_params.add_argument('--transparent-above', type=int, help='Set pixels above this value to transparent for light background (range: 0~255)')
     aux_params.add_argument('--sge-scale', type=int, default=1, help='scales input coordinates to pixels in the output image (default: 1)')
     aux_params.add_argument('--hex-thres-prob', type=float, default=0.0001, help='Minimum probability threshold for storing per-factor probability in hex PMTiles. With --cell-fit also applied to the per-cluster weights of the cell-point PMTiles')
     aux_params.add_argument('--cell-fit', action='store_true', default=False, help='Package the cell fit of the cell analyses that have one (run_ficture2_multi_cells --cell-fit; manifest keys cell_fit_xy_path and cell_fit_path): the cell-point PMTiles also store the fitted cluster (maxK), its weight (maxP) and one weight per cluster (see --hex-thres-prob), the cell-boundary PMTiles maxK and maxP. topK stays the assigned cluster. Without this option those manifest keys are ignored')
@@ -102,7 +93,6 @@ def parse_arguments(_args):
 
 
     env_params = parser.add_argument_group("Env Parameters", "Tool paths (override defaults if needed)")
-    # aux_params.add_argument('--magick', type=str, default=f"magick", help='Path to ImageMagick binary') # Disable this function. The user need to add the path to the ImageMagick binary directory to the PATH environment variable
     env_params.add_argument('--gzip', type=str, default="gzip", help='Path to gzip-compatible binary (tip: use "pigz" for speed)')
     env_params.add_argument('--pmtiles', type=str, default=f"{repo_dir}/submodules/pmtiles/pmtiles", help='Path to pmtiles binary from go-pmtiles')
     env_params.add_argument('--gdal_translate', type=str, default=f"gdal_translate", help='Path to gdal_translate binary')
@@ -142,25 +132,13 @@ def parse_arguments(_args):
     return args
 
 def pick_sge_inputs(args):
-    # Try SGE JSON
-    if args.sge_dir:
-        sge_json = os.path.join(args.sge_dir, args.in_sge_assets)
-        sge = load_file_to_dict(sge_json)
-        if all(k in sge for k in ("transcript", "feature", "minmax")):
-            return (sge["transcript"], sge["feature"], sge["minmax"], f"{sge_json} (provided by --sge-dir and --in-sge-assets)")
-    # fallthrough, try FICTURE
-    if args.fic_dir:
-        fic_json = os.path.join(args.fic_dir, args.in_fic_params)
-        fic = load_file_to_dict(fic_json).get("in_sge", {})
-        #need = ("in_transcript", "in_feature", "in_minmax")
-        need = ("in_tiled", "in_feature", "in_minmax")
-        if all(k in fic for k in need):
-            return (fic["in_tiled"], fic["in_feature"], fic["in_minmax"], f"{fic_json} (provided by --fic-dir and --in-fic-params)")
-        # has fic_dir but missing keys, concise error
-        missing = ",".join(k for k in need if k not in fic)
-        raise KeyError(f"Path not provided for SGE. Missing keys {missing} in FICTURE JSON {fic_json} (provided by --fic-dir and --in-fic-params)")
-    # neither source provided, actionable error
-    raise KeyError("Path not provided for SGE. Provide using --sge-dir with --in-sge-assets or --fic-dir with --in-fic-params")
+    fic_json = os.path.join(args.fic_dir, args.in_fic_params)
+    fic = load_file_to_dict(fic_json).get("in_sge", {})
+    need = ("in_tiled", "in_feature", "in_minmax")
+    if all(k in fic for k in need):
+        return (fic["in_tiled"], fic["in_feature"], fic["in_minmax"], f"{fic_json} (provided by --fic-dir and --in-fic-params)")
+    missing = ",".join(k for k in need if k not in fic)
+    raise KeyError(f"Path not provided for SGE. Missing keys {missing} in FICTURE JSON {fic_json} (provided by --fic-dir and --in-fic-params)")
 
 def process_umap(umap, mm, args, out_prefix, model_id, fic_jsonf, reuse_pmtiles=None):
     """Add Makefile target to convert a UMAP bundle into PMTiles and copies.
@@ -244,7 +222,7 @@ def run_cartload2(_args):
     out_assets_f = os.path.join(args.out_dir, args.out_fic_assets)
     out_molecules_prefix=os.path.join(args.out_dir,args.out_molecules_id)
 
-    # 1. Load SGE metadata or FICTURE metadata to define and
+    # 1. Load SGE paths from the FICTURE metadata (--fic-dir)
 
     #in_molecules, in_features, in_minmax, src_hint = pick_sge_inputs(args)
     in_tiled, in_features, in_minmax, src_hint = pick_sge_inputs(args)
@@ -1092,13 +1070,10 @@ def run_cartload2(_args):
         "cartloader", "write_catalog_for_assets",
         "--sge-index", f"{sge_index_f}",
         "--sge-counts", f"{sge_counts_f}",
-        f"--fic-assets {out_assets_f}" if args.fic_dir else "",
+        f"--fic-assets {out_assets_f}",
         "--out-catalog", f"{out_catalog_f}",
         f"--log --log-suffix '{args.log_suffix}'" if args.log else ""
-        ] + (["--overview", f"sge-mono-dark.pmtiles", "--basemap", f"sge:dark:sge-mono-dark.pmtiles", f"sge:light:sge-mono-light.pmtiles"] if not args.skip_raster else []
-        ) + (["--background-assets"] + args.background_assets if args.background_assets else []
-        ) + ([f"--cell-assets"] + args.cell_assets if args.cell_assets else []
-        ) + ([f"--square-assets"] + args.square_assets if args.square_assets else [])
+        ] + (["--overview", f"sge-mono-dark.pmtiles", "--basemap", f"sge:dark:sge-mono-dark.pmtiles", f"sge:light:sge-mono-light.pmtiles"] if not args.skip_raster else [])
     )
 
     if ( args.id is not None ):
@@ -1112,17 +1087,9 @@ def run_cartload2(_args):
     if ( args.desc is not None ):
         cmd += f" --desc {args.desc}"
 
-    prerequisites_yaml=[molecules_target]
-    if args.fic_dir:
-        prerequisites_yaml.append(out_assets_f)
+    prerequisites_yaml=[molecules_target, out_assets_f]
     if not args.skip_raster:
         prerequisites_yaml.append(tsv2mono_flag)
-    if args.background_assets:
-        prerequisites_yaml.extend(args.background_assets)
-    if args.cell_assets:
-        prerequisites_yaml.extend(args.cell_assets)
-    if args.square_assets:
-        prerequisites_yaml.extend(args.square_assets)
 
     cmds.append(cmd)
     mm.add_target(f"{out_catalog_f}", prerequisites_yaml, cmds)

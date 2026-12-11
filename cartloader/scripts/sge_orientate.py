@@ -6,7 +6,7 @@ from cartloader.utils.orient_helper import update_orient, orient2axisorder
 
 def parse_arguments(_args):
     """Parse command-line arguments."""
-    parser = argparse.ArgumentParser(prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}", 
+    parser = argparse.ArgumentParser(prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}", 
                                     description="""Orientate SGE""")
     parser.add_argument("--in-transcript", type=str, help="Path to input file.", required=True)
     parser.add_argument("--in-feature", type=str, help="Path to input feature file.", required=True)

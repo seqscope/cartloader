@@ -58,80 +58,89 @@ nav:
       - Introduction: index.md
   - Get Started:
       - Overview: vignettes/quickstart/intro.md
+      - Installation: installation.md
       - Quick Start with Docker: vignettes/quickstart/run_in_docker.md
       - Quick Start Locally: vignettes/quickstart/run_locally.md
-      - End-to-End Example Scripts: vignettes/quickstart/example_scripts.md
-      - Installation: installation.md
+      - Example Scripts: vignettes/quickstart/example_scripts.md
+      - How the Pipeline Works: vignettes/concepts.md
   - Guides:
       - Overview: vignettes/intro.md
-      - Single Sample with run_together: vignettes/pipelines/run_together.md
-      - Multiple Samples with run_together: vignettes/pipelines/run_together_multi.md
-      - Platform Tutorials:
-        - Xenium: vignettes/subregion_tutorials/xenium.md
-        - Visium HD: vignettes/subregion_tutorials/visiumhd.md
-        - CosMx SMI: vignettes/subregion_tutorials/cosmxsmi.md
-        - MERSCOPE: vignettes/subregion_tutorials/merscope.md
-        - Stereo-seq: vignettes/subregion_tutorials/stereoseq.md
-        - Seq-Scope: vignettes/subregion_tutorials/seqscope.md
-        - Pixel-seq: vignettes/subregion_tutorials/pixelseq.md
-        - Generic (Any Platform): vignettes/subregion_tutorials/generic.md
-  - Step-by-step:
-      - Overview: vignettes/step_by_step.md
-      - Human Cortex Multi-sample: vignettes/multi_sample.md
+      - Single Sample: vignettes/pipelines/run_together.md
+      - Multiple Samples: vignettes/pipelines/run_together_multi.md
+      - Visium HD Full Run: vignettes/pipelines/visiumhd.md
+      - Understanding Your Results: vignettes/results.md
+      - Share and Publish: vignettes/publish.md
+      - Background Images: vignettes/images.md
+      - Customizing a Run: vignettes/customize.md
+      - Platform Guides:
+        - Imaging:
+          - 10x Xenium: vignettes/subregion_tutorials/xenium.md
+          - Vizgen MERSCOPE (MERFISH): vignettes/subregion_tutorials/merscope.md
+          - 10x Atera: vignettes/subregion_tutorials/atera.md
+          - CosMx SMI: vignettes/subregion_tutorials/cosmxsmi.md
+          - STARmap PLUS: vignettes/subregion_tutorials/starmap.md
+          - seqFISH+: vignettes/subregion_tutorials/seqfish.md
+          - Singular G4X: vignettes/subregion_tutorials/g4x.md
+        - Sequencing:
+          - Seq-Scope: vignettes/subregion_tutorials/seqscope.md
+          - 10x Visium HD: vignettes/subregion_tutorials/visiumhd.md
+          - Stereo-seq: vignettes/subregion_tutorials/stereoseq.md
+          - Pixel-seq: vignettes/subregion_tutorials/pixelseq.md
+          - Open-ST: vignettes/subregion_tutorials/openst.md
+          - Nova-ST: vignettes/subregion_tutorials/novast.md
+          - Salus-STS: vignettes/subregion_tutorials/salus.md
+          - Illumina StrataMap: vignettes/subregion_tutorials/illumina.md
+        - Generic:
+          - Any Transcript Table: vignettes/subregion_tutorials/generic.md
+          - How Platform Defaults Map to Generic: reference/platform_profiles.md
   - Reference:
       - Overview: reference/intro.md
       - run_together:
           - Overview: reference/run_together.md
           - Specifying Inputs: reference/run_together_inputs.md
           - Image Modalities: reference/run_together_images.md
-          - Platforms:
-              - Overview & Status: reference/supported_platforms.md
-              - 10x Xenium: reference/platforms/xenium.md
-              - 10x Visium HD: reference/platforms/visium_hd.md
-              - CosMx SMI: reference/platforms/cosmx_smi.md
-              - MERSCOPE (MERFISH): reference/platforms/merscope.md
-              - Illumina StrataMap: reference/platforms/illumina.md
-              - BGI Stereo-seq: reference/platforms/stereoseq.md
-              - Seq-Scope: reference/platforms/seqscope.md
-              - Generic: reference/platforms/generic.md
-      - Individual Commands:
-          - SGE Preparation:
-              - SGE Format Conversion: reference/sge_convert.md
-              - CosMx Reformatting: reference/reformat_cosmx.md
-              - SGE Stitching: reference/sge_stitch.md
-              - SGE Reorientation: reference/sge_orientate.md
-          - Analysis:
-              - FICTURE Analysis: reference/run_ficture2.md
-              - Multi-Sample FICTURE Analysis: reference/run_ficture2_multi.md
-              - Multi-Sample Cell Analysis: reference/run_ficture2_multi_cells.md
-              - Feature Customization: reference/feature_customization.md
+      - Platforms:
+          - Overview & Status: reference/supported_platforms.md
+          - 10x Xenium: reference/platforms/xenium.md
+          - 10x Atera: reference/platforms/atera.md
+          - 10x Visium HD: reference/platforms/visium_hd.md
+          - CosMx SMI: reference/platforms/cosmx_smi.md
+          - MERSCOPE (MERFISH): reference/platforms/merscope.md
+          - Illumina StrataMap: reference/platforms/illumina.md
+          - BGI Stereo-seq: reference/platforms/stereoseq.md
+          - Seq-Scope: reference/platforms/seqscope.md
+          - Generic: reference/platforms/generic.md
+      - Stage Commands:
+          - Ingest:
+              - sge_convert: reference/sge_convert.md
+              - reformat_cosmx: reference/reformat_cosmx.md
+              - Feature Filters: reference/feature_customization.md
+          - FICTURE:
+              - run_ficture2_multi: reference/run_ficture2_multi.md
+              - run_ficture2_multi_cells: reference/run_ficture2_multi_cells.md
           - Packaging:
-              - Asset Packaging: reference/run_cartload2.md
-              - Multi-Sample Asset Packaging: reference/run_cartload2_multi.md
-              - Background Image Import: reference/import_image.md
-              - PMTiles Y Flip: reference/image_pmtiles_flip_y.md
+              - run_cartload2: reference/run_cartload2.md
+              - run_cartload2_multi: reference/run_cartload2_multi.md
+          - Images and Imports:
+              - import_image: reference/import_image.md
+              - image_pmtiles_flip_y: reference/image_pmtiles_flip_y.md
               - Cell Analysis Import: reference/import_cell.md
               - Square Analysis Import: reference/import_square.md
-          - Upload:
-              - AWS Upload: reference/upload_aws.md
-              - Zenodo Upload: reference/upload_zenodo.md
-          - AI Annotation:
-              - Annotate CartLoad Folder: reference/anno_cartload_folder.md
-              - Annotate Factors with an LLM: reference/annotate_factors_with_llm.md
-      - Legacy Orchestrators:
-          - Overview: reference/legacy.md
-          - run_xenium: reference/run_xenium.md
-          - Xenium Add-ons: reference/xenium_addon.md
-          - run_visiumhd: reference/run_visiumhd.md
-          - Visium HD Add-ons: reference/visiumhd_addon.md
-          - Xenium End-to-End (run_xenium): vignettes/pipelines/xenium.md
-          - Visium HD End-to-End (run_visiumhd): vignettes/pipelines/visiumhd.md
+          - Annotation:
+              - anno_cartload_folder: reference/anno_cartload_folder.md
+              - annotate_factors_with_llm: reference/annotate_factors_with_llm.md
+          - Companion Commands:
+              - sge_stitch: reference/sge_stitch.md
+              - sge_orientate: reference/sge_orientate.md
+              - upload_aws: reference/upload_aws.md
+              - upload_zenodo: reference/upload_zenodo.md
   - FAQ:
       - Overview: faq/intro.md
+      - Troubleshooting: faq/troubleshooting.md
+      - Known Gaps: faq/known_gaps.md
       - Choosing How to Run:
-        - Which Interface: faq/choose_interface.md
         - Docker or Local: faq/choose_run_mode.md
-        - Platform Tutorial: faq/choose_platform.md
+        - Which Page for My Platform: faq/choose_platform.md
         - Unsupported Platform: faq/unsupported_platform.md
       - Basics:
         - Units per um: faq/define_units_per_um.md
@@ -142,8 +151,16 @@ nav:
         - AWS Upload Failures: faq/aws_upload_failures.md
       - Execution Tips:
         - Resume or Restart: faq/restart_or_resume.md
+        - Customize One Stage: faq/choose_interface.md
         - Speed Up Runs: faq/speed_up_runs.md
         - Find Outputs: faq/find_outputs.md
+
+# Link validation (checked by `mkdocs build --strict`)
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
 
 # Watch for changes
 watch:
@@ -181,17 +198,10 @@ markdown_extensions:
 plugins:
   - search
   - open-in-new-tab
-  - include-markdown:
-      allowed_paths:
-        - assets
-        - includes
-  - table-reader
+  - include-markdown
   # - macros
 
 # Extra CSS
 extra_css:
   - css/extra.css
   #- css/neoteroi-mkdocs.css
-
-extra_javascript:
-  - js/load_tsv.js

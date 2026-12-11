@@ -4,7 +4,7 @@ import numpy as np
 import tifffile
 
 from cartloader.utils.minimake import minimake
-from cartloader.utils.utils import cmd_separator, scheck_app, add_param_to_cmd, write_dict_to_file, load_file_to_dict, scheck_actions, execute_makefile
+from cartloader.utils.utils import cmd_separator, scheck_app, add_param_to_cmd, write_dict_to_file, scheck_actions, execute_makefile
 from cartloader.utils.orient_helper import update_orient
 from cartloader.image import configure_color_mode, register_png2pmtiles_pipeline
 
@@ -16,7 +16,7 @@ def parse_arguments(_args):
     repo_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
     parser = argparse.ArgumentParser(
-        prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",
+        prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",
         description="Import an image (OME-TIFF/TIFF/PNG) and produce PMTiles; optional georeferencing/orientation and catalog update. To apply a single action, please use the module directly (e.g., cartloader image_ome2png).",
     )
 
@@ -38,12 +38,11 @@ def parse_arguments(_args):
 
     inout_params = parser.add_argument_group(
         "Input/Output Parameters",
-        'Two input modes: 1) JSON + --img-id (use --in-json to map image IDs to paths); 2) direct path via --in-img'
+        'Input image path (--in-img), output directory and image ID'
     )
     inout_params.add_argument('--out-dir', type=str, required=True, help='Output directory')
-    inout_params.add_argument('--in-json', type=str, default=None, help='JSON/YAML mapping from image IDs to file paths; when set, --img-id selects the entry and --in-img is ignored')
-    inout_params.add_argument('--in-img', type=str, help='Path to input image (PNG or OME-TIFF/TIFF)')
-    inout_params.add_argument('--img-id', type=str, required=True, help='Image ID used as output filename prefix. When used with --in-json, selects the image to process')
+    inout_params.add_argument('--in-img', type=str, required=True, help='Path to input image (PNG or OME-TIFF/TIFF)')
+    inout_params.add_argument('--img-id', type=str, required=True, help='Image ID used as output filename prefix')
     inout_params.add_argument('--catalog-yaml', type=str, default=None, help='Catalog YAML path (required if --update-catalog; default: <out-dir>/catalog.yaml)')
 
     aux_params1 = parser.add_argument_group("Auxiliary parameters for --ome2png")
@@ -72,7 +71,7 @@ def parse_arguments(_args):
     aux_params2.add_argument('--resample', type=str, default='cubic', help='Resampling method: near, bilinear, cubic, etc (default: cubic)')
     aux_params2.add_argument('--blocksize', type=int, default=512, help='Block size in pixels for GDAL operations (default: 512)')
     aux_params2.add_argument('--min-zoom', type=int, default=6, help='Minimum zoom level for PMTiles (default: 6)')
-    aux_params2.add_argument('--max-zoom', type=int, help='Maximum zoom level for PMTiles (default: 20)')
+    aux_params2.add_argument('--max-zoom', type=int, help='Maximum zoom level for PMTiles (default: chosen by geotiff2pmtiles from the image resolution)')
     aux_params2.add_argument('--tile-format', type=str, default='png', choices=['png', 'webp'], help='Tile image format for PMTiles (default: png)')
     aux_params2.add_argument('--rescale', type=str, default=None, choices=['auto', 'linear', 'log', 'none'],
                              help='Rescale mode for geotiff2pmtiles; needed for 16-bit imagery (e.g. some '
@@ -85,7 +84,7 @@ def parse_arguments(_args):
     aux_params2.add_argument('--gdal-only', action='store_true', default=False, help='If set, only run gdal_translate to convert a georeferenced GeoTIFF to PMTileswithout using geotiff2pmtiles')
 
     aux_params3 = parser.add_argument_group("Auxiliary parameters for --georeference", "Pick one of the following three ways to provide georeferencing bounds")
-    aux_params3.add_argument('--georef-pixel-tsv', type=str, default=None, help='Bounds source: *.pixel.sorted.tsv.gz from run_ficture2. Skip it if --ome2png is enabled')
+    aux_params3.add_argument('--georef-pixel-tsv', type=str, default=None, help='Bounds source: *.pixel.sorted.tsv.gz from FICTURE (run_ficture2_multi). Skip it if --ome2png is enabled')
     aux_params3.add_argument('--georef-bounds-tsv', type=str, default=None, help='Bounds source TSV with one line: <ulx>,<uly>,<lrx>,<lry>. Skip it if --ome2png is enabled')
     aux_params3.add_argument('--georef-bounds', type=str, default=None, help='Bounds string: "<ulx>,<uly>,<lrx>,<lry>". Skip it if --ome2png is enabled')
     aux_params3.add_argument('--georef-detect', type=str, default=None, help="Used the detect bounds from image metadata (e.g., 'OME'). Extracted bounds will automatically be applied to png2pmtiles")
@@ -93,11 +92,11 @@ def parse_arguments(_args):
     aux_params3.add_argument('--georef-offset-y', type=float, default=0.0, help='Offset to add to Y coordinates of georeference bounds (default: 0.0)')
 
     env_params = parser.add_argument_group("Env Parameters", "Environment parameters, e.g., tools.")
-    env_params.add_argument('--pmtiles', type=str, default=f"{repo_dir}/submodules/pmtiles/pmtiles", help='Path to pmtiles binary from go-pmtiles (default: pmtiles)')
+    env_params.add_argument('--pmtiles', type=str, default=f"{repo_dir}/submodules/pmtiles/pmtiles", help='Path to pmtiles binary from go-pmtiles (default: <cartloader_dir>/submodules/pmtiles/pmtiles)')
     env_params.add_argument('--gdal_translate', type=str, default=f"gdal_translate", help='Path to gdal_translate binary (default: gdal_translate)')
     env_params.add_argument('--gdaladdo', type=str, default=f"gdaladdo", help='Path to gdaladdo binary (default: gdaladdo)')
     env_params.add_argument('--gdalinfo', type=str, default=f"gdalinfo", help='Path to gdalinfo binary (default: gdalinfo)')
-    env_params.add_argument('--geotiff2pmtiles', type=str, default=f"{repo_dir}/submodules/geotiff2pmtiles/geotiff2pmtiles", help='Path to geotiff2pmtiles binary (default: geotiff2pmtiles)')
+    env_params.add_argument('--geotiff2pmtiles', type=str, default=f"{repo_dir}/submodules/geotiff2pmtiles/geotiff2pmtiles", help='Path to geotiff2pmtiles binary (default: <cartloader_dir>/submodules/geotiff2pmtiles/geotiff2pmtiles)')
 
 
     if len(_args) == 0:
@@ -154,15 +153,7 @@ def import_image(_args):
         args.catalog_yaml = os.path.join(args.out_dir, "catalog.yaml")
     
     # input files
-    # read in_json if provided
-    if args.in_json is not None:
-        assert os.path.exists(args.in_json), f"File not found: {args.in_json} (--in-json)"
-        xenium_ranger_data=load_file_to_dict(args.in_json)
-        image_data = xenium_ranger_data.get("IMAGES", xenium_ranger_data)
-        # only keep the key:value pairs that have a key in ["DAPI", "BOUNDARY_IMG", "INTERIOR_RNA_IMG", "INTERIOR_PROTEIN_IMG", "DAPI_3D", "DAPI_MIP"]
-        args.in_img = image_data.get(args.img_id, None)
-
-    assert args.in_img is not None and os.path.exists(args.in_img), "Please provide a valid input figure file using --in-img or --in-json with --img-id"
+    assert os.path.exists(args.in_img), f"File not found: {args.in_img} (--in-img)"
     
     # start mm
     mm = minimake()
@@ -202,8 +193,6 @@ def import_image(_args):
             f"--tif {args.in_img}", 
             f"--csv {args.micron2pixel_csv}" if args.micron2pixel_csv is not None else "",
             f"--out-prefix {transform_prefix}",
-            f"--rotate-clockwise" if args.rotate == "90" else "", # Note image_ome2png has different options than the 90,180,270
-            f"--rotate-counter" if args.rotate == "270" else "",
             # f"--flip-vertical" if args.flip_vertical else "",
             # f"--flip-horizontal" if args.flip_horizontal else "",
             f"--page {args.page}" if args.page is not None else "",

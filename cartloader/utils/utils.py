@@ -1,15 +1,7 @@
 import io
-import logging, os, shutil, sys, importlib, csv, shlex, subprocess, json, yaml, re, gzip
+import logging, os, shutil, sys, csv, shlex, subprocess, json, yaml, re, gzip
 from collections import Counter
 #import shapely.wkb
-
-def get_func(name):
-    """
-    Get the function object among the runnable scripts based on the script name
-    """
-    #print(f"get_func({name}) was called")
-    module = importlib.import_module(f"cartloader.scripts.{name}")
-    return getattr(module,name)
 
 # def wkb_to_wkt(binary_data):
 #     if binary_data is None: return None
@@ -71,38 +63,24 @@ def run_command(command, use_bash=False):
         print(f"Error in executing:\n{e.stderr}")
         raise
 
-def run_command_w_preq(cmd, prerequisites=[], dry_run=False, flush=False):
-    print(f"\n{cmd}\n", flush=flush)
-    if not dry_run:
-        # first check if the prerequisites exist
-        if prerequisites:
-            for prereq in prerequisites:
-                if not os.path.exists(prereq):
-                    print(f"Found missing prerequisite: {prereq}.", flush=flush)
-                    sys.exit(1)
-        # execute the command
-        result = subprocess.run(cmd, shell=True)
-        if result.returncode != 0:
-            print(f"Error in executing: {cmd}", flush=flush)
-            sys.exit(1)
-
 
 def execute_makefile(make_f, dry_run, restart, n_jobs):
     exe_cmd=f"make -f {make_f} {'-B' if restart else ''}"
     if dry_run:
-        os.system(f"{exe_cmd} -n")
+        dry_rc = os.system(f"{exe_cmd} -n")
+        if dry_rc != 0:
+            print("WARNING: 'make -n' reported an error (see above); the Makefile may not run as planned.", file=sys.stderr)
         print(f"To execute the pipeline, run the following command:\n{exe_cmd}")
     else:
         exe_cmd = f"{exe_cmd} -j {n_jobs}"
         result = subprocess.run(exe_cmd, shell=True)
-        if result.returncode != 0:
-            print(f"Error in executing: {exe_cmd}")
-            print(f"Error message:")
-            if result.stderr:
-                print("Error message:")
-                print(result.stderr)
+        rc = result.returncode
+        if rc != 0:
+            print(f"ERROR: '{exe_cmd}' failed (exit status {rc}). The failing command and its own error message are printed above this line (make reports it as 'make: *** [<target>] Error N').", file=sys.stderr)
+            if rc < 0 or rc in (137, 9):
+                print("make itself was killed by a signal (e.g. out of memory or a job scheduler limit).", file=sys.stderr)
             else:
-                print("Process was terminated (possibly OOM-killed)")
+                print("If that recipe ended with 'Error 137' or 'Killed', it ran out of memory (or hit a job limit). After fixing the cause, rerun the same command to resume from the failed step.", file=sys.stderr)
             sys.exit(1)
         # * The reason to disable is that this will not print anything
         # result = subprocess.run(exe_cmd, shell=True, capture_output=True, text=True)
@@ -144,13 +122,6 @@ def sort_cmd(sort_bin, tmp_dir):
     if any(t.startswith("-T") or t.startswith("--temporary-directory") for t in sort_bin.split()[1:]):
         return sort_bin
     return f"{sort_bin} -T {shlex.quote(tmp_dir)}"
-
-def scheck_file(file_path):
-    if not (os.path.isfile(file_path) or os.path.islink(file_path)):
-        print(f"Input file not found: {file_path}")
-        sys.exit(1)
-    else:
-        print(f"Checked: {file_path}")
 
 def scheck_actions(args, arg_names, context=""):
     if not any(getattr(args, name.lstrip('-').replace('-', '_')) for name in arg_names):
@@ -232,45 +203,6 @@ def log_dataframe(df, msg="DataFrame Info:", logger=None, indentation=""):
 # ======
 
 # copied from NovaScope
-def find_major_axis(filename, format):
-    # purpose: find the longer axis of the image
-    # (1) detect from the "{uid}.coordinate_minmax.tsv"  
-    if format == "row":
-        data = {}
-        with open(filename, 'r') as file:
-            for line in file:
-                key, value = line.split()
-                data[key] = float(value)
-        if not all(k in data for k in ['xmin', 'xmax', 'ymin', 'ymax']):
-            raise ValueError("Missing one or more required keys (xmin, xmax, ymin, ymax)")
-        xmin = data['xmin']
-        xmax = data['xmax']
-        ymin = data['ymin']
-        ymax = data['ymax']
-    # (2) detect from the barcodes.minmax.tsv
-    elif format == "col":
-        with open(filename, 'r') as file:
-            reader = csv.DictReader(file, delimiter='\t')
-            try:
-                row = next(reader)  # Read the first row
-            except StopIteration:
-                raise ValueError("File is empty")
-            try:
-                next(reader)
-                raise ValueError("Error: More than one row of data found.")
-            except StopIteration:
-                pass  
-            xmin = int(row['xmin'])
-            xmax = int(row['xmax'])
-            ymin = int(row['ymin'])
-            ymax = int(row['ymax'])
-    deltaX = xmax - xmin
-    deltaY = ymax - ymin
-    if deltaX > deltaY:
-        return "X"
-    else:
-        return "Y"
-
 def read_minmax(filename, format):
     # purpose: find the longer axis of the image
     # (1) detect from the "{uid}.coordinate_minmax.tsv"  
@@ -511,212 +443,6 @@ def factor_id_to_name(factor_id):
         return factor_id
 
 
-## transform FICTURE parameters to FACTOR assets (new standard)
-def ficture_params_to_factor_assets(params, skip_raster=False):
-    ## model_id
-    ## proj_params -> proj_id
-    ## proj_params -> decode_params -> decode_id
-    suffix_factormap = "-factor-map.tsv"
-    suffix_de = "-bulk-de.tsv"
-    suffix_info = "-info.tsv"
-    suffix_model = "-model-matrix.tsv.gz"
-    suffix_post = "-posterior-counts.tsv.gz"
-    suffix_rgb = "-rgb.tsv"
-    suffix_hex_coarse = ".pmtiles"
-    suffix_hex_fine = ".pmtiles"
-    suffix_raster = "-pixel-raster.pmtiles"
-
-    out_assets = []
-    for param in params: ## train_params is a list of dictionaries
-        if not "model_id" in param:
-            raise ValueError(f"model_id is missing from FICTURE parameters")
-        model_id = param["model_id"].replace("_", "-")
-
-        len_proj_params = len(param["proj_params"])
-
-        if len_proj_params == 0: ## train_param only
-            out_asset = {
-                "id": model_id,
-                "name": factor_id_to_name(model_id),
-                "model_id": model_id,
-                "de": model_id + suffix_de,
-                "info": model_id + suffix_info,
-                "model": model_id + suffix_model,
-                "post": model_id + suffix_post,
-                "rgb": model_id + suffix_rgb,
-                "pmtiles": {
-                    "hex_coarse": model_id + suffix_hex_coarse
-                }
-            }
-            if "factor_map" in param:
-                out_asset["factor_map"] = model_id + suffix_factormap
-            out_assets.append(out_asset)
-        elif len_proj_params == 1:
-            proj_param = param["proj_params"][0]
-            if not "proj_id" in proj_param:
-                raise ValueError(f"proj_id is missing from FICTURE parameter for {model_id}")
-            proj_id = proj_param["proj_id"].replace("_", "-")
-
-            len_decode_params = len(proj_param["decode_params"])
-
-            if len_decode_params == 0:
-                out_asset = {
-                    "id": model_id,
-                    "name": factor_id_to_name(model_id),
-                    "model_id": model_id,
-                    "proj_id": proj_id,
-                    "de": model_id + suffix_de,
-                    "info": model_id + suffix_info,
-                    "model": model_id + suffix_model,
-                    "post": model_id + suffix_post,
-                    "rgb": model_id + suffix_rgb,
-                    "pmtiles": {
-                        "hex_coarse": model_id + suffix_hex_coarse,
-                        "hex_fine": proj_id + suffix_hex_fine
-                    }
-                }
-                if "factor_map" in param:
-                    out_asset["factor_map"] = model_id + suffix_factormap
-                out_assets.append(out_asset)
-            elif len_decode_params == 1:
-                decode_param = proj_param["decode_params"][0]
-                if not "decode_id" in decode_param:
-                    raise ValueError(f"decode_id is missing from FICTURE parameter for {model_id}-{proj_id}")
-                decode_id = decode_param["decode_id"].replace("_", "-")
-
-                out_asset = {
-                    "id": model_id,
-                    "name": factor_id_to_name(model_id),
-                    "model_id": model_id,
-                    "proj_id": proj_id,
-                    "decode_id": decode_id,
-                    "de": decode_id + suffix_de,
-                    "info": decode_id + suffix_info,
-                    "model": model_id + suffix_model,
-                    "post": decode_id + suffix_post,
-                    "rgb": model_id + suffix_rgb,
-                    "pmtiles": {
-                        "hex_coarse": model_id + suffix_hex_coarse,
-                        "hex_fine": proj_id + suffix_hex_fine,
-                        **({"raster": decode_id + suffix_raster} if not skip_raster else {})
-                    }
-                }
-                if "factor_map" in param:
-                    out_asset["factor_map"] = model_id + suffix_factormap
-                out_assets.append(out_asset)
-            else:
-                for decode_param in proj_param["decode_params"]:
-                    if not "decode_id" in decode_param:
-                        raise ValueError(f"decode_id is missing from FICTURE parameter for {model_id}-{proj_id}")
-                    decode_id = decode_param["decode_id"].replace("_", "-")
-
-                    out_asset = {
-                        "id": decode_id,
-                        "name": factor_id_to_name(model_id),
-                        "model_id": model_id,
-                        "proj_id": proj_id,
-                        "decode_id": decode_id,
-                        "de": decode_id + suffix_de,
-                        "info": decode_id + suffix_info,
-                        "model": decode_id + suffix_model,
-                        "post": decode_id + suffix_post,
-                        "rgb": model_id + suffix_rgb,
-                        "pmtiles": {
-                            "hex_coarse": model_id + suffix_hex_coarse,
-                            "hex_fine": proj_id + suffix_hex_fine,
-                            **({"raster": decode_id + suffix_raster} if not skip_raster else {})
-                        }
-                    }
-                    if "factor_map" in param:
-                        out_asset["factor_map"] = model_id + suffix_factormap
-                    out_assets.append(out_asset)
-        else: ## multiple proj_params
-            for proj_param in param["proj_params"]:
-                if not "proj_id" in proj_param:
-                    raise ValueError(f"proj_id is missing from FICTURE parameter for {model_id}")
-                proj_id = proj_param["proj_id"].replace("_", "-")
-
-                len_decode_params = len(proj_param["decode_params"])
-
-                if len_decode_params == 0: ## train and projection only
-                    out_asset = {
-                        "id": model_id,
-                        "name": factor_id_to_name(model_id),
-                        "model_id": model_id,
-                        "proj_id": proj_id,
-                        "de": model_id + suffix_de,
-                        "info": model_id + suffix_info,
-                        "model": model_id + suffix_model,
-                        "post": model_id + suffix_post,
-                        "rgb": model_id + suffix_rgb,
-                        "pmtiles": {
-                            "hex_coarse": model_id + suffix_hex_coarse,
-                            "hex_fine": proj_id + suffix_hex_fine
-                        }
-                    }
-                    if "factor_map" in param:
-                        out_asset["factor_map"] = model_id + suffix_factormap
-                    out_assets.append(out_asset)
-                else:
-                    for decode_param in proj_param["decode_params"]:
-                        if not "decode_id" in decode_param:
-                            raise ValueError(f"decode_id is missing from FICTURE parameter for {model_id}-{proj_id}")
-                        decode_id = decode_param["decode_id"].replace("_", "-")
-
-                        out_asset = {
-                            "id": decode_id,
-                            "name": factor_id_to_name(model_id),
-                            "model_id": model_id,
-                            "proj_id": proj_id,
-                            "decode_id": decode_id,
-                            "de": decode_id + suffix_de,
-                            "info": decode_id + suffix_info,
-                            "model": decode_id + suffix_model,
-                            "post": decode_id + suffix_post,
-                            "rgb": model_id + suffix_rgb,
-                            "pmtiles": {
-                                "hex_coarse": model_id + suffix_hex_coarse,
-                                "hex_fine": proj_id + suffix_hex_fine,
-                                **({"raster": decode_id + suffix_raster} if not skip_raster else {})
-                            }
-                        }
-                        if "factor_map" in param:
-                            out_asset["factor_map"] = model_id + suffix_factormap
-                        out_assets.append(out_asset)
-    return out_assets
-
-def create_symlink(A, B):
-    # Purpose: Create a soft link from A to B
-
-    # Step 0: Check if A and B are the same
-    if A == B:
-        print("A is the same as B. No need to create a soft link.")
-        return
-
-    # Step 1: Check if A exists
-    if not os.path.exists(A):
-        raise FileNotFoundError(f"The source path {A} does not exist.")
-    
-    # Step 2: Check if B exist
-    if os.path.islink(B) and not os.path.exists(os.path.realpath(B)): # If B is a broken link, remove it
-        os.remove(B)
-    elif os.path.exists(B):                                           # If B is a valid file or valid link.
-        real_B = os.path.realpath(B)
-        real_A = os.path.realpath(A)
-        
-        if real_A == real_B:
-            print("The source and destination files are the same. No need to create a soft link.")
-            return
-        else:
-            if os.path.isfile(B):
-                raise FileExistsError(f"The destination path {B} exists as a regular file. Please take action before creating a soft link.")
-            elif os.path.islink(B):
-                os.remove(B) 
-        
-    # Step 3: Create the soft link
-    os.symlink(A, B)
-    print(f"Soft link created from {A} to {B}.")
-
 # flexopen - open either plan or gzip file
 def flexopen(filename, mode='rt'):
     if filename.endswith('.gz'):
@@ -729,26 +455,6 @@ def unquote_str(s):
     if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
         return s[1:-1]
     return s
-
-# smart sorting - sort as integers only if all are integers
-def smartsort(strings):
-    # Convert to list if it's a set
-    strings = list(strings)
-
-    # Check if all elements are integers
-    all_integers = all(s.lstrip('-').isdigit() for s in strings)
-
-    if all_integers:
-        # Sort numerically
-        sorted_strings = sorted(strings, key=lambda x: int(x))
-    else:
-        # Sort lexicographically
-        sorted_strings = sorted(strings)
-
-    # Create the mapping from string to its order
-    order_mapping = {s: idx for idx, s in enumerate(sorted_strings)}
-
-    return sorted_strings, order_mapping
 
 # check if a value is a path or a filename
 def is_path_like(value):
@@ -795,24 +501,6 @@ def update_and_copy_paths(data, out_dir, skip_keys=[], exe_copy=False):
     return data
 
 #== 
-def assert_unique(seq, label, normalize=None):
-    """Assert all elements in seq are unique.
-    - label: used in error messages (e.g., "--image-ids")
-    - normalize: optional callable to normalize values before uniqueness check
-    """
-    if seq is None:
-        return
-    vals = list(seq)
-    norm = [normalize(v) for v in vals] if normalize else vals
-    seen = set()
-    dups = []
-    for v in norm:
-        if v in seen:
-            dups.append(v)
-        else:
-            seen.add(v)
-    assert not dups, f"Duplicate values detected for {label}; please ensure each value is unique. Duplicates: {sorted(set(dups))}"
-
 def parquet_to_csv_with_polars_pigz(
     parquet_file: str,
     out_path: str = "out.csv.gz",
@@ -919,26 +607,3 @@ def parquet_to_csv_with_polars_pigz(
             if proc.poll() is None:
                 proc.kill()
             raise
-
-def merge_config(base_config, args, keys, prefix=None):
-    """
-    Merges parameters from a base configuration dictionary and command-line arguments.
-    Args:
-        base_config (dict): Dictionary containing default values.
-        args (argparse.Namespace): Parsed command-line arguments.
-        keys (list): Keys to be merged from args and base_config.
-        prefix (str, optional): Prefix to be added to keys in args.
-    Returns:
-        SimpleNamespace: Merged configuration.
-    """
-    from types import SimpleNamespace
-
-    config = base_config.get(prefix, {}).copy() if prefix else base_config.copy()
-    for key in keys:
-        val = getattr(args, f"{prefix}_{key}" if prefix else key, None)
-        #print(f"{prefix}_{key}" if prefix else key)
-        if isinstance(val, str) and val is not None:
-            config[key] = val
-        elif isinstance(val, list) and len(val) > 0:
-            config[key] = val
-    return SimpleNamespace(**config)

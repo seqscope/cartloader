@@ -6,7 +6,7 @@
 It can also run density-based filtering on the stitched SGE.
 
 !!! tip "Not part of `run_together`"
-    [`run_together`](./run_together.md) does not stitch tiles. Use `sge_stitch` in step-by-step or custom workflows; its stitched transcript TSV can then be given to `run_together` as an already-ingested `transcript` (`--in-transcript`; see [Transcript sources](./run_together_inputs.md#transcript-sources)).
+    [`run_together`](./run_together.md) does not stitch tiles. Use `sge_stitch` before `run_together`; its stitched transcript TSV can then be given to `run_together` as an already-ingested `transcript` (`--in-transcript`; see [Transcript sources](./run_together_inputs.md#transcript-sources)).
 
 ---
 ## Requirements
@@ -50,14 +50,13 @@ Tile A is placed as is (empty `rotate` field); tile B is rotated 90° clockwise,
     - `feature_path` (str, optional): The tile's per-gene count TSV. Leave empty (or `None`) to generate it with `cartloader sge_supp`.
     - `minmax_path` (str, optional): The tile's coordinate min/max TSV. Leave empty (or `None`) to generate it with `cartloader sge_supp`.
     - `row`, `col` (int): Grid position of the tile. Each grid cell is as wide as the widest tile in its column and as tall as the tallest tile in its row, and each tile is centered in its cell; `col` increases along X and `row` along Y. A `(row, col)` pair may be used only once.
-    - `rotate`: Clockwise rotation, `90`, `180`, or `270`; leave the field **empty** for no rotation (`0` is not accepted).
+    - `rotate`: Clockwise rotation, `90`, `180`, or `270`; leave the field empty (or `0`) for no rotation.
     - `vertical_flip`, `horizontal_flip`: `true`/`false` (case-insensitive); flips are applied after rotation.
 
     Generated feature/min-max files are written **next to the tile's transcript file**: `<id>.feature.tsv.gz` and `<id>.minmax.tsv`, where `<id>` is the transcript file name without `.tsv.gz` and `.transcripts`; or `feature.clean.tsv.gz` and `coordinate_minmax.tsv` when the transcript is named `transcripts.unsorted.tsv.gz`.
 
-!!! warning "Known issues"
-    - A tile whose orientation reduces to flips only — a flip without rotation, or `180` with or without a single flip — currently fails at its `sge_orientate` step. Pre-orient such tiles with [`sge_orientate`](./sge_orientate.md) and pass the result with an empty `rotate` field and both flips `false`.
-    - `--sge-visual` currently fails while the Makefile is being generated; omit it.
+!!! note "Input checks"
+    A malformed `--in-tiles` entry (wrong number of fields, a missing file, two tiles in the same row and column, or an invalid `rotate` or flip value) stops the command with a one-line error before anything runs.
 
 ??? note "Auxiliary SGE Stitching Parameters"
     We recommend using default values; override only if needed.
@@ -68,7 +67,6 @@ Tile A is placed as is (empty `rotate` field); tile B is rotated 90° clockwise,
     - `--out-feature` (str): Output per-gene count TSV under `--out-dir` (default: `feature.clean.tsv.gz`).
     - `--out-minmax` (str): Output coordinate min/max TSV under `--out-dir` (default: `coordinate_minmax.tsv`).
     - `--out-tile-minmax` (str): Output per-tile min/max and offset TSV under `--out-dir` (default: `coordinate_minmax_per_tile.tsv`).
-    - `--out-json` (str): Output JSON manifest of the SGE (default: `<out-dir>/sge_assets.json`).
 
     **Auxiliary Colname Parameters**:
 
@@ -96,6 +94,13 @@ Tile A is placed as is (empty `rotate` field); tile B is rotated 90° clockwise,
     - `--hex-n-move` (int): Sliding step (default: 1).
     - `--polygon-min-size` (int): Minimum polygon size (default: 500).
 
+### Visualization
+
+- `--sge-visual` (flag): Draw an image of the stitched SGE (`xy.png`); with `--filter-by-density`, also one of the filtered SGE.
+- `--scale-xy` (float): µm per pixel of `xy.png` (default: 1.0).
+- `--out-xy` (str): File name of the image (default: `xy.png`).
+- `--north-up` (flag): Also write a north-up GeoTIFF (`--out-northup-tif`, default: `xy_northup.tif`). Needs `gdalwarp` and `gdal_translate`.
+
 ### Run Parameters
 
 - `--dry-run` (flag): Write the Makefile and print the commands without executing.
@@ -106,6 +111,8 @@ Tile A is placed as is (empty `rotate` field); tile B is rotated 90° clockwise,
 ### Environment Parameters
 
 - `--gzip` (str): Path to `gzip` (default: `gzip`).
+- `--spatula` (str): Path to the `spatula` binary, used by `--sge-visual` (default: `spatula`).
+- `--gdalwarp`, `--gdal_translate` (str): Paths to the GDAL binaries, used by `--north-up` (defaults: `gdalwarp`, `gdal_translate`).
 
 ---
 ## Output
@@ -115,7 +122,10 @@ Under `--out-dir`:
 - The stitched SGE: `transcripts.unsorted.tsv.gz`, `feature.clean.tsv.gz`, `coordinate_minmax.tsv` (see the [unified SGE format](./sge_convert.md#unified-sge-matrix)).
 - `coordinate_minmax_per_tile.tsv`: per tile, the local min/max, the X/Y offsets applied, and the resulting global bounds in µm.
 - `feature.distribution.tsv.gz`: per feature, the number of tiles containing it and its count in each tile.
-- `sge_assets.json`: paths of the SGE to use downstream, in the same format as [`sge_convert`'s](./sge_convert.md#sge-manifest-sge_assetsjson); written after the Makefile runs.
-- Oriented tiles (for tiles with a rotation): `r<row>c<col>.rot<deg>[.vfip][.hfip].transcripts.unsorted.tsv.gz`, with matching `.feature.clean.tsv.gz` and `.coordinate_minmax.tsv`.
-- With `--filter-by-density`: `<prefix>.transcripts.unsorted.tsv.gz`, `<prefix>.feature.lenient.tsv.gz`, `<prefix>.coordinate_minmax.tsv` (and boundary GeoJSONs); `sge_assets.json` then points to these files.
+- Oriented tiles (for tiles with a rotation or a flip): `r<row>c<col>[.rot90][.vfip][.hfip].transcripts.unsorted.tsv.gz`, with matching `.feature.clean.tsv.gz` and `.coordinate_minmax.tsv`.
+- With `--sge-visual`: `xy.png` (and `xy_northup.tif` with `--north-up`).
+- With `--filter-by-density`: `<prefix>.transcripts.unsorted.tsv.gz`, `<prefix>.feature.lenient.tsv.gz`, `<prefix>.coordinate_minmax.tsv` (and boundary GeoJSONs).
 - `sge_stitch.done`, `sge_density_filtering.done`, and per-tile `.done` flags; the Makefile `sge_stitch.mk`.
+
+!!! info "Related guides"
+    - When to stitch and when to run a joint model instead: [Multiple Samples guide](../vignettes/pipelines/run_together_multi.md).

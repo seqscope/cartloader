@@ -1,7 +1,7 @@
 # Multi‑Sample Spatial Asset Packaging
 
 !!! tip "Usually run for you"
-    [`run_together`](./run_together.md) calls `run_cartload2_multi` in its `cartload` stage for joint multi-sample runs. This page is for running the packaging step directly, step by step.
+    [`run_together`](./run_together.md) calls `run_cartload2_multi` in its `cartload` stage for joint multi-sample runs. This page documents what the stage does, its options, and its outputs.
 
 ## Overview
 
@@ -106,7 +106,7 @@ Add `--dry-run` to write the Makefile and print the commands without executing t
 - `--cell-fit-only` (flag, implies `--cell-fit`): Only re-package the cell layers of samples whose fit tables are newer than their `cell-fit.done`. `multi-catalog.yaml`, the shared files and the per-sample catalogs are not written; every sample must already be packaged. Uses its own Makefile, `<makefn minus .mk>.cellfit.mk`.
 
 ??? note "Auxiliary parameters forwarded to each `run_cartload2`"
-    Use defaults unless needed. Forwarded when set: `--in-fic-params`, `--out-fic-assets`, `--rename-x/y`, `--colname-feature/count`, `--out-molecules-id`, `--bin-count`, `--max-point-tile-bytes`, `--max-point-feature-counts`, `--preserve-point-density-thres`, `--sge-scale`, `--pmtiles-pmpoint`, `--pmtiles-tippecanoe`, `--tile-format`, `--pmtiles-ficture2`, `--bin-pmtiles-from-joined`, `--umap-colname-factor/x/y`, `--umap-min/max-zoom`, `--skip-umap`, `--skip-raster`, `--keep-intermediate-files`, and the run options `--restart`, `--threads`, `--log`, `--log-suffix`, `--n-jobs`. (`--max-join-dist-um`, `--join-tile-size`, and `--transparent-below/above` are forwarded but unused by `run_cartload2`.)
+    Use defaults unless needed. Forwarded when set: `--in-fic-params`, `--out-fic-assets`, `--rename-x/y`, `--colname-feature/count`, `--out-molecules-id`, `--bin-count`, `--max-point-tile-bytes`, `--max-point-feature-counts`, `--preserve-point-density-thres`, `--sge-scale`, `--pmtiles-pmpoint`, `--pmtiles-tippecanoe`, `--tile-format`, `--pmtiles-ficture2`, `--bin-pmtiles-from-joined`, `--umap-colname-factor/x/y`, `--umap-min/max-zoom`, `--skip-umap`, `--skip-raster`, `--keep-intermediate-files`, and the run options `--restart`, `--threads`, `--log`, `--log-suffix`, `--n-jobs`.
 
     Environment: `--gzip`, `--pmtiles`, `--gdal_translate`, `--gdaladdo`, `--tippecanoe`, `--spatula`, `--pmpoint`, `--ficture2`.
 
@@ -128,3 +128,8 @@ Under `--out-dir`:
 - `tmp/` and `run_cartload2_multi.mk`.
 
 For the upstream pipeline, see [`run_ficture2_multi`](./run_ficture2_multi.md); for a fully orchestrated end‑to‑end run, see [`run_together`](./run_together.md).
+
+!!! info "Related guides"
+    - Running several samples together: [Multiple Samples guide](../vignettes/pipelines/run_together_multi.md).
+    - The joint output tree and `multi-catalog.yaml`: [Understanding Your Results](../vignettes/results.md).
+    - Sharing a collection: [Share and Publish](../vignettes/publish.md).

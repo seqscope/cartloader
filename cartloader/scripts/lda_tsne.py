@@ -3,7 +3,7 @@ import pandas as pd
 import numpy as np
 from openTSNE import TSNE
 
-from cartloader.utils.utils import scheck_app, create_custom_logger, flexopen, unquote_str, smartsort, write_dict_to_file, load_file_to_dict, run_command
+from cartloader.utils.utils import scheck_app, create_custom_logger, flexopen, unquote_str, write_dict_to_file, load_file_to_dict, run_command
 
 from cartloader.utils.color_helper import normalize_rgb, rgb_to_hex
 
@@ -13,7 +13,7 @@ def parse_arguments(_args):
     """
     Parse command-line arguments.
     """
-    parser = argparse.ArgumentParser(prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}", description="Perform Leiden Clustering on LDA fit results")
+    parser = argparse.ArgumentParser(prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}", description="Perform Leiden Clustering on LDA fit results")
 
     run_params = parser.add_argument_group("Run Options", "Run options for GNU Make")
     run_params.add_argument('--log', action='store_true', default=False, help='Write log to file')

@@ -20,7 +20,7 @@ def unquote(s):
 
 def parse_arguments(_args):
     parser = argparse.ArgumentParser(
-        prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",
+        prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",
         description="Reformat raw CosMx SMI exports (transcript / metadata / polygon CSVs) into the "
                     "generic transcript TSV + cell metadata (xy) + polygon (boundaries) CSVs consumed "
                     "by FICTURE and cartload. Global pixel coordinates are converted to microns.")

@@ -1,4 +1,4 @@
-import sys, os, argparse, inspect, json, copy, csv, datetime, difflib, glob, gzip, math, shlex, re
+import sys, os, argparse, json, copy, csv, datetime, difflib, glob, gzip, math, shlex, re, shutil, importlib.util
 
 from cartloader.utils.minimake import minimake
 from cartloader.utils.utils import execute_makefile
@@ -28,6 +28,18 @@ DEFAULT_SAMPLE_ID = "rep1"
 # Ingest methods that replace sge_convert with a platform-specific `cartloader <method>`
 # step writing the transcript TSV plus companion role files (declared in ingest.produces).
 REFORMAT_METHODS = ("reformat_cosmx", "reformat_atera")
+# Files import_visiumhd_square reads under a binned_outputs/square_<N>um folder.
+VISIUMHD_SQUARE_FILES = ("spatial/scalefactors_json.json", "spatial/tissue_positions.parquet",
+                         "filtered_feature_bc_matrix/barcodes.tsv.gz",
+                         "filtered_feature_bc_matrix/features.tsv.gz",
+                         "filtered_feature_bc_matrix/matrix.mtx.gz",
+                         "analysis/clustering/gene_expression_graphclust/clusters.csv",
+                         "analysis/umap/gene_expression_2_components/projection.csv")
+# ingest.produces roles that a reformat writes only when the named optional input is given.
+REFORMAT_PRODUCES_FROM_INPUT = {"reformat_cosmx": {"xy": "--meta", "boundaries": "--poly"}}
+# The --platform choices of `cartloader sge_convert` (mirrors sge_convert.py).
+SGE_CONVERT_PLATFORMS = ("10x_visium_hd", "seqscope", "illumina", "10x_xenium", "bgi_stereoseq",
+                         "cosmx_smi", "vizgen_merscope", "pixel_seq", "nova_st", "generic")
 
 # Publish (S3 upload) defaults for the CartoStore project.
 DEFAULT_S3_PREFIX = "s3://cartostore/data"
@@ -284,7 +296,8 @@ def load_builtin_profile(platform):
     if not os.path.exists(path):
         avail = sorted(os.path.splitext(f)[0] for f in os.listdir(PROFILE_DIR) if f.endswith(".json"))
         sys.exit(f"ERROR: no built-in profile for platform '{platform}'. "
-                 f"Available: {', '.join(avail)}. Provide one via --profile.")
+                 f"Available: {', '.join(avail)}. Use one of these with --platform; to change its "
+                 f"settings, add --platform-json <file> or --config <file>.")
     return load_json(path)
 
 
@@ -329,6 +342,13 @@ def say_once(cfg, msg):
     if msg not in _SAID:
         _SAID.add(msg)
         print(msg, file=sys.stderr)
+
+
+def warn_if_no_jq(cfg):
+    """The H&E steps read their pixel size from a JSON file with an inlined jq call."""
+    if shutil.which("jq") is None and cfg.get("_report_images", True):
+        say_once(cfg, "WARNING: jq is not on PATH; the H&E step reads its pixel size with jq and "
+                      "will fail. Install jq (apt-get install jq / brew install jq).")
 
 
 def say_for(cfg, head, item, tail=""):
@@ -384,26 +404,68 @@ def read_sheet(path):
 # FICTURE analysis resolution (the two tier-1 modes)
 # ---------------------------------------------------------------------------
 
+# Manifests a FICTURE directory may carry, in the order they are looked for.
+#   ficture.multi.params.json  run_together's own fic/ directory (run_ficture2_multi): models
+#                              under shared.train_params, paths relative to the directory.
+#   ficture.params.json        a single-sample FICTURE directory (the retired run_ficture2):
+#                              models under train_params, paths as given to that run.
+PROJECT_MANIFESTS = (("ficture.multi.params.json", lambda data: (data.get("shared") or {}).get("train_params")),
+                     ("ficture.params.json", lambda data: data.get("train_params")))
+
+
+def find_projection_manifest(d):
+    """(fic_dir, manifest path, train_params list) for one --project-models entry: a
+    FICTURE directory, or a run_together output directory holding one as fic/."""
+    tried = []
+    for fic_dir in (d, os.path.join(d, "fic")):
+        for name, models_of in PROJECT_MANIFESTS:
+            path = os.path.join(fic_dir, name)
+            tried.append(path)
+            if os.path.exists(path):
+                return fic_dir, path, models_of(load_json(path)) or []
+    sys.exit(f"ERROR: --project-models expects a FICTURE directory (the fic/ directory of a "
+             f"run_together output, or that output directory itself) containing "
+             f"{' or '.join(name for name, _ in PROJECT_MANIFESTS)}; none found for {d} "
+             f"(looked for: {', '.join(tried)})")
+
+
+def resolve_projection_model(fic_dir, tp, manifest):
+    """Absolute path of a manifest entry's model file. Anchored on the FICTURE directory:
+    ficture.multi.params.json records paths relative to it, while the older
+    ficture.params.json records them as given to the run that wrote it (relative to that
+    run's working directory, or absolute), so the directory may since have been moved."""
+    recorded = tp.get("model_path") or f"{tp['model_id']}.model.tsv"
+    candidates = [os.path.join(fic_dir, recorded),                    # relative to the directory (or absolute)
+                  os.path.join(fic_dir, os.path.basename(recorded)),  # recorded elsewhere; the file sits in the directory
+                  recorded]                                           # as recorded, from the current directory
+    for path in candidates:
+        if os.path.isfile(path):
+            return os.path.abspath(path)
+    sys.exit(f"ERROR: --project-models: model file of '{tp['model_id']}' not found (listed as "
+             f"{recorded!r} in {manifest}; looked for: {', '.join(dict.fromkeys(candidates))})")
+
+
 def build_projection_analyses(project_dirs, width):
-    """Projection-only mode: read each existing FICTURE dir's ficture.params.json
-    and reuse every trained model as a projection analysis."""
-    analyses = []
+    """Projection-only mode: read the manifest of each existing FICTURE directory and
+    reuse every trained model it lists as a projection analysis."""
+    analyses, seen = [], {}
     for d in [x for x in project_dirs.split(",") if x]:
-        params_path = os.path.join(d, "ficture.params.json")
-        if not os.path.exists(params_path):
-            sys.exit(f"ERROR: --project-models expects a FICTURE directory containing "
-                     f"ficture.params.json; not found: {params_path}")
-        data = load_json(params_path)
-        for tp in data.get("train_params", []):
+        fic_dir, manifest, train_params = find_projection_manifest(d)
+        for tp in train_params:
+            if tp["model_id"] in seen:
+                sys.exit(f"ERROR: --project-models: model id '{tp['model_id']}' is listed in both "
+                         f"{seen[tp['model_id']]} and {manifest}. Each model is projected into "
+                         f"<out>/fic/<model id>.*, so the ids must differ.")
+            seen[tp["model_id"]] = manifest
             analyses.append({
                 "id": tp["model_id"],
                 "mode": "project",
-                "model": tp["model_path"],
+                "model": resolve_projection_model(fic_dir, tp, manifest),
                 "width": str(width) if width else str(tp.get("train_width")),
                 "n_factor": tp.get("n_factor"),
             })
     if not analyses:
-        sys.exit("ERROR: --project-models found no models in the referenced ficture.params.json file(s).")
+        sys.exit(f"ERROR: --project-models found no models in the manifest(s) of {project_dirs}.")
     return analyses
 
 
@@ -590,6 +652,15 @@ def build_config(args):
               "publish", "resources", "segment_10x", "tile_size", "tile_buffer",
               "min_ct_per_feature_prepare"):
         if k in cfg:
+            if k == "ingest" and isinstance(cfg[k], dict) and "extra_flags" in cfg[k]:
+                # deep_merge replaces lists, so the config's list drops the profile's flags.
+                user_flags = cfg[k]["extra_flags"] or []
+                dropped = [f for f in (prof.get("ingest") or {}).get("extra_flags", [])
+                           if f not in user_flags]
+                if dropped:
+                    print(f"WARNING: --config ingest.extra_flags replaces the platform profile's "
+                          f"list, so these profile flags are no longer passed: {', '.join(dropped)}. "
+                          f"Repeat any you still want in your list.", file=sys.stderr)
             if k == "cartload" and isinstance(cfg[k], dict):
                 # resolve the legacy use_pmpoint within each layer, so a config's
                 # use_pmpoint still overrides the profile's `pmtiles`
@@ -611,6 +682,21 @@ def build_config(args):
         prof["cell_analyses"] = merge_id_list(prof["cell_analyses"], cfg["cell_analyses"])
     if "images" in cfg:
         prof["images"] = merge_images(prof["images"], cfg["images"])
+
+    ing_cfg = prof.get("ingest") or {}
+    # sge_convert takes a fixed set of --platform values; a misspelled one would otherwise
+    # pass the dry run and fail only when the ingest step runs.
+    if ing_cfg.get("method", "sge_convert") in ("sge_convert", "stereoseq"):
+        sge_plat = ing_cfg.get("sge_platform", platform)
+        if sge_plat not in SGE_CONVERT_PLATFORMS:
+            sys.exit(f"ERROR: ingest.sge_platform '{sge_plat}' is not a sge_convert platform; "
+                     f"choose one of: {', '.join(SGE_CONVERT_PLATFORMS)}.")
+    # A reformat output that is written only from an optional input: nulling that input in
+    # --config (e.g. CosMx "--meta": null) means the file is never written, so the role it
+    # would fill must not be planned either.
+    for role, flag in REFORMAT_PRODUCES_FROM_INPUT.get(ing_cfg.get("method"), {}).items():
+        if flag in ing_cfg.get("inputs", {}) and not ing_cfg["inputs"][flag]:
+            ing_cfg.get("produces", {}).pop(role, None)
 
     # A `metadata` table belongs to one analysis; in cell_defaults it would be applied to
     # every analysis of the run.
@@ -723,6 +809,9 @@ def build_config(args):
     # transcript TSV themselves and have no jitter option, so asking for it there is an error
     # rather than a flag that is silently dropped.
     ingest_method = prof.get("ingest", {}).get("method", "sge_convert")
+    if ingest_method == "reformat_atera" and importlib.util.find_spec("zarr") is None:
+        print("WARNING: the 10x_atera ingest needs zarr>=3 (Python >= 3.11), which is not installed "
+              "here; install it with pip install 'cartloader[atera]' before running.", file=sys.stderr)
     if jitter and ingest_method in REFORMAT_METHODS:
         sys.exit(f"ERROR: --jitter-xy is not supported on platform '{platform}': its ingest "
                  f"('{ingest_method}') writes the transcript TSV without going through "
@@ -767,6 +856,21 @@ def build_config(args):
         # pre-ingested sample; a profile's own default (e.g. Stereo-seq's 2) is not.
         if args.units_per_um is not None or "units_per_um" in cfg.get("ingest", {}):
             prof["_ingest_filters_explicit"].append("--units-per-um")
+            # A profile extra flag (Seq-Scope's "--units-per-um 1000") is appended after
+            # this value and argparse keeps the last one, so drop it in favour of the
+            # explicit value.
+            kept, flags = [], list(prof["ingest"].get("extra_flags", []))
+            while flags:
+                f = flags.pop(0)
+                if f == "--units-per-um":
+                    if flags:
+                        flags.pop(0)      # its value, given as a separate entry
+                    continue
+                if str(f).startswith("--units-per-um ") or str(f).startswith("--units-per-um="):
+                    continue
+                kept.append(f)
+            if "extra_flags" in prof["ingest"]:
+                prof["ingest"]["extra_flags"] = kept
     # min count per unit hexagon / per unit trained (both apply to the pixel FICTURE analyses)
     fd = prof.setdefault("ficture_defaults", {})
     if args.min_ct_per_unit_hexagon is not None:
@@ -1605,7 +1709,9 @@ def ingest_source_problem(s, cfg):
         for role in ing["input_roles"].values():
             val = s["roles"].get(role)
             if not val:
-                return f"no '{role}' input (a '{role}' column or in_dir)"
+                return (f"no '{role}' input: give it as a '{role}' (or '{role}_dir') column of a "
+                        f"--samples sheet" + (" or put it in in_dir" if _role_detectable(cfg, role)
+                                              else "; this platform does not look for it inside in_dir"))
             for p in (val.values() if isinstance(val, dict) else [val]):
                 if not os.path.exists(p):
                     return f"{role} input not found: {p}"
@@ -1625,6 +1731,12 @@ def ingest_source_problem(s, cfg):
         missing = [rel for rel in ing["inputs"].values() if not os.path.exists(os.path.join(in_dir, rel))]
         return f"missing under {in_dir}: {', '.join(missing)}" if missing else None
     return "no transcript input"
+
+
+def _role_detectable(cfg, role):
+    """Whether the platform looks for this role's file inside in_dir (roles.<role>.file)."""
+    spec = (cfg.get("roles") or {}).get(role)
+    return isinstance(spec, dict) and bool(spec.get("file"))
 
 
 def check_ingest_sources(samples, raw_samples, cfg):
@@ -1649,8 +1761,13 @@ def check_ingest_sources(samples, raw_samples, cfg):
             "already-converted TSV (X, Y, gene, count[, cell_id]) that skips ingest"]
     if method == "sge_convert":
         ways.append("a 'raw_transcript' column (--raw-transcript): a raw transcript CSV to ingest")
-    ways.append("the platform's raw input via 'in_dir' (--in-dir)"
-                + (" or 'in_prefix' (--in-prefix)" if method == "stereoseq" else ""))
+    in_roles = list(cfg.get("ingest", {}).get("input_roles", {}).values())
+    if in_roles and not any(_role_detectable(cfg, r) for r in in_roles):
+        ways.extend(f"a '{r}' (or '{r}_dir') column of a --samples sheet: the platform's raw input"
+                    for r in in_roles)
+    else:
+        ways.append("the platform's raw input via 'in_dir' (--in-dir)"
+                    + (" or 'in_prefix' (--in-prefix)" if method == "stereoseq" else ""))
     msg = (f"ERROR: {len(problems)} sample(s) have no transcript source:\n" + "\n".join(problems)
            + "\nEach sample needs one of:\n" + "\n".join(f"  - {w}" for w in ways))
     # Sheet columns were already reported in full when the sheet was read (build_config).
@@ -1668,7 +1785,7 @@ def check_ingest_sources(samples, raw_samples, cfg):
 # Command builders
 # ---------------------------------------------------------------------------
 
-def ingest_feature_filter_flags(cfg):
+def ingest_feature_filter_flags(cfg, single_filter=False, sge_platform=None):
     """Feature filters for the ingest step (sge_convert / reformat_cosmx / reformat_atera /
     the Stereo-seq cell-bin conversion), i.e. the step that writes the transcript TSV.
 
@@ -1680,14 +1797,36 @@ def ingest_feature_filter_flags(cfg):
     With no ingest filter set, an empty exclude regex is passed explicitly so that
     sge_convert's per-platform default (e.g. Xenium's negative-probe pattern) does not
     silently reintroduce filtering.
+
+    With `single_filter` (the MEX routes of sge_convert, where spatula convert-sge takes one
+    include and one exclude filter), a feature list and a regex of the same polarity cannot
+    both be passed: an explicitly chosen regex is an error, and the default exclude regex
+    gives way to the list.
     """
     keys = {"--include-feature-list": "ingest_include_feature_list",
             "--exclude-feature-list": "ingest_exclude_feature_list",
             "--include-feature-regex": "ingest_include_feature_regex",
             "--exclude-feature-regex": "ingest_exclude_feature_regex"}
-    parts = [f'{flag} "{cfg[key]}"' if "regex" in flag else f"{flag} {cfg[key]}"
-             for flag, key in keys.items() if cfg.get(key)]
-    if not cfg.get("ingest_exclude_feature_regex"):
+    vals = {key: cfg.get(key) for key in keys.values()}
+    if single_filter:
+        for pol in ("include", "exclude"):
+            lkey, rkey = f"ingest_{pol}_feature_list", f"ingest_{pol}_feature_regex"
+            if not (vals[lkey] and vals[rkey]):
+                continue
+            if f"--ingest-{pol}-feature-regex" in cfg.get("_ingest_filters_explicit", []):
+                sys.exit(f"ERROR: --ingest-{pol}-feature-list and --ingest-{pol}-feature-regex cannot "
+                         f"be combined on platform '{sge_platform}' (spatula convert-sge takes one "
+                         f"{pol} filter). Use one, or merge them into one list with "
+                         f"'cartloader feature_select'.")
+            vals[rkey] = None
+            if not cfg.get("_ingest_default_regex_noted"):
+                cfg["_ingest_default_regex_noted"] = True
+                print(f"NOTE: the default ingest exclude regex is not applied on {sge_platform}: an "
+                      f"--ingest-exclude-feature-list is given and this platform takes one exclude "
+                      f"filter.", file=sys.stderr)
+    parts = [f'{flag} "{vals[key]}"' if "regex" in flag else f"{flag} {vals[key]}"
+             for flag, key in keys.items() if vals[key]]
+    if not vals["ingest_exclude_feature_regex"]:
         parts.append('--exclude-feature-regex ""')
     return parts
 
@@ -1737,23 +1876,35 @@ def cmd_sge_convert(cfg, sge_dir, s):
     ing = cfg.get("ingest", {})
     res = cfg["resources"]
     in_dir = s.get("in_dir")
+    sp = ing.get('sge_platform', cfg['platform'])
     parts = ["cartloader", "sge_convert",
-             f"--platform {ing.get('sge_platform', cfg['platform'])}",
+             f"--platform {sp}",
              f"--out-dir {sge_dir}", f"--n-jobs {res['n_jobs']}",
              f"--pigz-threads {res['threads']}", "--gzip pigz"]
-    parts.extend(ingest_feature_filter_flags(cfg))
     # An explicit raw transcript CSV (single-sample --in-transcript) is ingested
     # directly and takes precedence over in_dir autodetection.
     raw_tx = s.get("raw_transcript")
+    # sge_convert reads MEX input (one include/exclude filter each) on these routes.
+    mex_route = sp in ("10x_visium_hd", "illumina") or (sp == "seqscope" and not raw_tx)
+    parts.extend(ingest_feature_filter_flags(cfg, single_filter=mex_route, sge_platform=sp))
     if raw_tx:
         parts.append(f"{ing.get('raw_input_flag', '--in-csv')} {raw_tx}")
+        # A parquet raw transcript was converted to a comma-separated .csv.gz (see
+        # plan_parquet_conversions); platforms whose preset reads tab-separated input
+        # need the delimiter spelled out.
+        from_parquet = os.path.dirname(raw_tx) == os.path.join(sge_dir, "parquet2csv")
+        if (from_parquet and sp not in ("10x_xenium", "cosmx_smi", "vizgen_merscope")
+                and not any(str(f).startswith("--csv-delim") for f in ing.get("extra_flags", []))):
+            parts.append("--csv-delim ,")
     # inputs taken from resolved sample roles, e.g. illumina's --in-mex from the
     # `mex` role (a mex_dir sample-sheet column) since its layout is not standardized.
     for flag, role in ing.get("input_roles", {}).items():
         val = s["roles"].get(role)
         if not val:
-            sys.exit(f"ERROR: {cfg['platform']} ingest needs the '{role}' role for {flag}; "
-                     f"provide it as a sample-sheet column (e.g. {role}_dir/{role}) or in_dir.")
+            sys.exit(f"ERROR: {cfg['platform']} ingest needs the '{role}' role for {flag}; give it "
+                     f"as a '{role}' (or '{role}_dir') column of a --samples sheet"
+                     + (" or put it in in_dir." if _role_detectable(cfg, role)
+                        else "; this platform does not look for it inside in_dir."))
         if isinstance(val, dict):
             sys.exit(f"ERROR: {cfg['platform']} ingest expects a single path for the '{role}' role "
                      f"for {flag}, not a bcd/ftr/mtx triple.")
@@ -1799,6 +1950,10 @@ def cmd_sge_convert(cfg, sge_dir, s):
         others = [ing["csv_colname_cell"]] + [c for c in others if c != ing["csv_colname_cell"]]
     if others:
         parts.append("--csv-colnames-others " + " ".join(others))
+    # Read the transcript cell-id column as text, so a numeric id column with missing
+    # values is not turned into floats (17 -> "17.0").
+    if ing.get("csv_colname_cell"):
+        parts.append(f"--csv-colnames-str {ing['csv_colname_cell']}")
     # Random jitter (um) added to X and Y as the transcript TSV is written. Both
     # sge_convert routes accept it -- spatula convert-sge for MEX input, sge_format_generic
     # for CSV input -- so every platform whose ingest method is sge_convert supports it
@@ -2313,6 +2468,7 @@ def plan_images(cfg, s, cart_dir, multi, transcript=None):
             if op.get("morphology_px_json"):
                 # Inlined: make runs each recipe line in its own shell.
                 jpath = os.path.join(s["in_dir"], op["morphology_px_json"])
+                warn_if_no_jq(cfg)
                 parts.append(f"--morphology-px-size \"$(jq -r '.{op.get('morphology_px_key', 'pixel_size')}' {jpath})\"")
             cmds.append(" ".join(parts))
         elif kind == "rgb":
@@ -2365,12 +2521,23 @@ def plan_images(cfg, s, cart_dir, multi, transcript=None):
 
     # Visium HD H&E (rgb via a per-sample path + profile hne settings)
     if s.get("hne") and cfg.get("hne"):
+        # Checked only when the images stage is selected, so --only ingest etc. still plan.
+        if not os.path.exists(s["hne"]) and cfg.get("_report_images", True):
+            sys.exit(f"ERROR: sample {s['id']}: H&E image not found: {s['hne']} (the sample's "
+                     f"'hne' column/key).")
         cmds += _cmd_rgb_image(cfg, s, cfg["hne"].get("out_id", "hne"), s["hne"], cart_dir, cfg["hne"])
 
     # Visium HD square-bin imports
     for sq in cfg.get("squares", []):
         sub = os.path.join(s["in_dir"], sq["subdir"]) if s.get("in_dir") else None
-        if sub and os.path.exists(sub):
+        missing = [f for f in VISIUMHD_SQUARE_FILES if not os.path.exists(os.path.join(sub, f))] \
+            if sub and os.path.exists(sub) else []
+        if missing:
+            if cfg.get("_report_images", True):
+                say_for(cfg, f"NOTE: {sq['subdir']} is incomplete (missing {', '.join(missing)}), so the "
+                             f"{sq['bin_size']} um square-bin layer ({sq['suffix']}) is not imported for "
+                             f"sample(s) ", s["id"], ".")
+        elif sub and os.path.exists(sub):
             cmds.append(f"cartloader import_visiumhd_square --in-dir {sub} "
                         f"--outprefix {os.path.join(cart_dir, sq['suffix'])} "
                         f"--bin-size {sq['bin_size']} --update-catalog")
@@ -2508,6 +2675,7 @@ def _cmd_rgb_image(cfg, s, iid, src, cart_dir, settings):
         key = settings.get("um_per_pixel_key", "microns_per_pixel")
         # Inline the substitution: make runs each recipe line in its own shell,
         # so a UPP=... on a separate line would not survive to this command.
+        warn_if_no_jq(cfg)
         upp = f"--um-per-pixel \"$(jq -r '.{key}' {jpath})\""
     elif settings.get("um_per_pixel"):
         # A fixed scale, for a registered image whose um/pixel is a property of the
@@ -3841,11 +4009,11 @@ def plan_cell_analyses(grp, sge_root, cfg, fic_dir, default_model_id, multi, rep
                        "name": ca.get("name"), "alias": alias,
                        "deps": meta["deps"] if meta else [],
                        "cmd": cmd_cells(ca, list_files, fic_dir, model_path, cfg, fit_width, meta)})
-    # Every analysis that does not run is reported, with one exception: a platform-profile
-    # analysis whose optional input is simply absent while another analysis runs (e.g.
-    # Xenium's `xeniumranger` on a bundle without Ranger clusters) is not something this run
-    # asked for. A run left without any cell-level analysis is rarely intended, so there
-    # the profile's own count too.
+    # Every analysis that does not run is reported: one named in --config as a WARNING; a
+    # platform-profile analysis whose optional input is simply absent while another analysis
+    # runs (e.g. Xenium's `xeniumranger` on a bundle without Ranger clusters) as a NOTE, since
+    # this run did not ask for it. A run left without any cell-level analysis is rarely
+    # intended, so there the profile's own count too and it is a WARNING.
     if not report or not skipped:
         return active
     if not active:
@@ -3877,6 +4045,19 @@ def plan_cell_analyses(grp, sge_root, cfg, fic_dir, default_model_id, multi, rep
             for sid in lacking:
                 say_for(cfg, f"WARNING: cell analysis '{ca['id']}' (from --config) is not run: sample(s) ",
                         sid, f"{why} The other cell analyses ({others}) still run.")
+        elif not (multi and ca.get("multi_import")):
+            # A platform-profile analysis with an absent optional input: say so once, as a
+            # note (e.g. a Xenium bundle whose Ranger analysis is still archived).
+            by_id = {s["id"]: s for s in grp}
+            for sid in lacking:
+                in_dir = by_id.get(sid, {}).get("in_dir")
+                hint = ""
+                if (in_dir and os.path.exists(os.path.join(in_dir, "analysis.tar.gz"))
+                        and not os.path.isdir(os.path.join(in_dir, "analysis"))):
+                    hint = (" Its in_dir has analysis.tar.gz but no analysis/ folder: extract it there "
+                            "(tar -xzf analysis.tar.gz) to include the Xenium Ranger clusters.")
+                say_for(cfg, f"NOTE: the platform's cell analysis '{ca['id']}' is not run: sample(s) ",
+                        sid, f"{why} The other cell analyses ({others}) still run.{hint}")
     return active
 
 
@@ -3886,7 +4067,7 @@ def plan_cell_analyses(grp, sge_root, cfg, fic_dir, default_model_id, multi, rep
 
 def parse_arguments(_args):
     p = argparse.ArgumentParser(
-        prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",
+        prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",
         description="End-to-end multi-platform pipeline (ingest -> FICTURE -> cells -> "
                     "cartload -> images -> publish) assembled as a single resumable Makefile.")
     r = p.add_argument_group("Run Options")
@@ -4005,8 +4186,10 @@ def parse_arguments(_args):
     f = p.add_argument_group("FICTURE mode (choose one; default de-novo from the profile)")
     f.add_argument("--width", type=str, help="De-novo: hexagon width(s) in um (comma-separated)")
     f.add_argument("--n-factor", type=str, help="De-novo: factor count(s) (comma-separated)")
-    f.add_argument("--project-models", type=str, help="Projection-only: existing FICTURE dir(s) (comma-separated); "
-                                                      "reads each ficture.params.json and reuses its models. No LDA training.")
+    f.add_argument("--project-models", type=str, help="Projection-only: existing FICTURE dir(s) (comma-separated), "
+                                                      "each the fic/ directory of an earlier run_together output (or that "
+                                                      "output directory). Reads its ficture.multi.params.json (else "
+                                                      "ficture.params.json) and reuses every model listed. No LDA training.")
     f.add_argument("--no-ficture", action="store_true",
                    help="No factor analysis at all: run only FICTURE's tiling step and package the tiled "
                         "transcripts (points + raster + images, no factor layers). Cell analyses are skipped too.")
@@ -4130,12 +4313,12 @@ def parse_arguments(_args):
 
     k = p.add_argument_group("Packaging overrides (else profile / run_cartload2 defaults)")
     k.add_argument("--bin-count", type=int, default=None,
-                   help="Number of gene bins for the point PMTiles layers (profile default: "
-                        "500 on most platforms)")
+                   help="Number of bins the genes are split into for the point PMTiles layers "
+                        "(default: 500, set by every built-in profile)")
 
     k.add_argument("--max-point-tile-bytes", type=int, default=None,
                    help="Maximum size in bytes of each tile of the molecule (point) PMTiles "
-                        "(cartload.max_point_tile_bytes; default: run_cartload2's own, 1000000). "
+                        "(cartload.max_point_tile_bytes; default: run_cartload2's own, 3000000). "
                         "Passed to run_tsv2pmtiles as --max-tile-bytes with the pmpoint and "
                         "tippecanoe backends, and to punkst with --pmtiles-ficture2. A tile over "
                         "the limit has points dropped, so a higher value keeps more molecules "
@@ -4146,7 +4329,7 @@ def parse_arguments(_args):
                         "--restart --only cartload, followed by a normal re-run")
     k.add_argument("--max-point-feature-counts", type=int, default=None,
                    help="Maximum number of points in each tile of the molecule (point) PMTiles "
-                        "(cartload.max_point_feature_counts; default: run_cartload2's own, 100000). "
+                        "(cartload.max_point_feature_counts; default: run_cartload2's own, 300000). "
                         "Passed to run_tsv2pmtiles as --max-feature-counts; same scope as "
                         "--max-point-tile-bytes")
     k.add_argument("--tile-format", type=str.upper, choices=list(TILE_FORMATS), default=None,
@@ -4192,7 +4375,7 @@ def parse_arguments(_args):
                           "--s3-upload the upload re-runs after it and sends only the files that changed (pass the "
                           "original --batch if the first upload was in an earlier month). Add --only anno,upload "
                           "to leave every earlier stage untouched")
-    pub.add_argument("--s3-upload", action="store_true", help="Upload each sample to S3 (requires --collection). Files "
+    pub.add_argument("--s3-upload", action="store_true", help="Upload each sample to S3. Files "
                      "already on S3 with the same size and not older than the local copy are skipped (aws s3 sync)")
     # annotation (tissue/organism required; the rest default)
     pub.add_argument("--tissue", type=str, default=None, help="Tissue for --anno (required for --anno; for --anno-deep, "
@@ -4208,7 +4391,8 @@ def parse_arguments(_args):
                      help="--anno-deep: reasoning effort (low, medium, high, xhigh, max; default: high)")
     pub.add_argument("--anno-threads", type=int, default=10, help="AI annotation threads (default: 10)")
     # S3 upload
-    pub.add_argument("--collection", type=str, default=None, help="Collection name (required for --s3-upload)")
+    pub.add_argument("--collection", type=str, default=None, help="Collection name (default: the parent folder name of "
+                     "--out-dir for a one-sample run, else the --out-dir/--out-root folder name)")
     pub.add_argument("--batch", type=str, default=None, help="Batch segment (default: current YYYY_MM)")
     pub.add_argument("--s3-prefix", type=str, default=DEFAULT_S3_PREFIX, help=f"S3 destination prefix (default: {DEFAULT_S3_PREFIX})")
     pub.add_argument("--aws-profile", type=str, default=DEFAULT_S3_PROFILE, help=f"AWS CLI profile (default: {DEFAULT_S3_PROFILE})")

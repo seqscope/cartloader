@@ -13,7 +13,7 @@ aux_args = {
     "params": [
         "in_fic_params", "out_fic_assets", "out_catalog",
         "rename_x", "rename_y", "colname_feature", "colname_count",
-        "out_molecules_id", "max_join_dist_um", "join_tile_size", "bin_count",
+        "out_molecules_id", "bin_count",
         "max_point_tile_bytes", "max_point_feature_counts",
         "preserve_point_density_thres",
         "umap_colname_factor", "umap_colname_x", "umap_colname_y", "umap_min_zoom", "umap_max_zoom",
@@ -21,7 +21,6 @@ aux_args = {
         "bin_pmtiles_from_joined",
         "skip_umap", "skip_raster",
         "keep_intermediate_files",
-        "transparent_below", "transparent_above",
         "cell_fit",
     ],
     "env": ["gzip", "pmtiles", "gdal_translate", "gdaladdo", "tippecanoe", "spatula", "pmpoint", "ficture2"],
@@ -31,7 +30,7 @@ aux_args = {
 
 def parse_arguments(_args):
     parser = argparse.ArgumentParser(
-        prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",
+        prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",
         description="Package a multi-sample FICTURE run into per-sample PMTiles (one run_cartload2 per sample, "
                     "in parallel) plus a shared multi-catalog YAML.")
 
@@ -63,11 +62,9 @@ def parse_arguments(_args):
     aux_params.add_argument('--rename-x', type=str, help='Column rename mapping for X (old:new)')
     aux_params.add_argument('--rename-y', type=str, help='Column rename mapping for Y (old:new)')
     aux_params.add_argument('--out-molecules-id', type=str, help='Base name for output molecules PMTiles')
-    aux_params.add_argument('--max-join-dist-um', type=float, help='Max distance (µm) to associate molecules with pixels')
-    aux_params.add_argument('--join-tile-size', type=float, help='Tile size (µm) when joining molecules with pixels')
     aux_params.add_argument('--bin-count', type=int, help='Number of bins when splitting input molecules')
-    aux_params.add_argument('--max-point-tile-bytes', type=int, help='Maximum tile size of points in bytes for the molecule PMTiles (run_cartload2 default: 1000000)')
-    aux_params.add_argument('--max-point-feature-counts', type=int, help='Maximum features of points per tile for the molecule PMTiles (run_cartload2 default: 100000)')
+    aux_params.add_argument('--max-point-tile-bytes', type=int, help='Maximum tile size of points in bytes for the molecule PMTiles (run_cartload2 default: 3000000)')
+    aux_params.add_argument('--max-point-feature-counts', type=int, help='Maximum features of points per tile for the molecule PMTiles (run_cartload2 default: 300000)')
     aux_params.add_argument('--preserve-point-density-thres', type=int, help='Tippecanoe point-density preservation threshold')
     aux_params.add_argument('--sge-scale', type=int, help='Scale factor from input coordinates to output pixels')
     aux_params.add_argument('--pmtiles-pmpoint', action='store_true', default=False, help='Use pmpoint/MLT instead of tippecanoe for point PMTiles')
@@ -85,8 +82,6 @@ def parse_arguments(_args):
     aux_params.add_argument('--skip-raster', action='store_true', default=False, help='Skip raster image generation')
     aux_params.add_argument('--tmp-dir', type=str, help='Temporary directory')
     aux_params.add_argument('--keep-intermediate-files', action='store_true', default=False, help='Keep intermediate files')
-    aux_params.add_argument('--transparent-below', type=int, help='Transparent below this pixel value')
-    aux_params.add_argument('--transparent-above', type=int, help='Transparent above this pixel value')
 
     env_params = parser.add_argument_group("Env Parameters")
     env_params.add_argument('--gzip', type=str, help='Path to gzip-compatible binary')

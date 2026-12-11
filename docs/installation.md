@@ -45,7 +45,7 @@ The Python packages `CartLoader` needs, including [`parquet-tools`](https://pypi
 
 **R & Related Packages**
 
-- [`R` from CRAN](https://cran.r-project.org/) (verified with version *4.5.1*). The R packages are installed in [Section 3.2](#32-installing-r-packages).
+- [`R` from CRAN](https://cran.r-project.org/) (verified with version *4.5.1*), with `Rscript`. The cell analyses, the factor UMAPs and the Visium HD and Xenium cell and square imports call R to draw their plots. The R packages are installed in [Section 3.2](#32-installing-r-packages).
 
 **Tools Built from the Repository** (git submodules, built by `build.sh`)
 
@@ -59,6 +59,7 @@ The Python packages `CartLoader` needs, including [`parquet-tools`](https://pypi
 
 - [ImageMagick](https://imagemagick.org/): `convert` (ImageMagick 6) or `magick` (ImageMagick 7); `spatula` uses it for image I/O
 - [`gdal`](https://gdal.org/)
+- [`jq`](https://jqlang.org/): reads the pixel size from a JSON file when an H&E is imported on Visium HD (`scalefactors_json.json`) and in the Xenium/Atera H&E recipe; `run_together` calls it at run time
 - [`aws-cli`](https://aws.amazon.com/cli/), only for uploading to S3
 
 ---
@@ -97,12 +98,15 @@ conda create -n ${ENV_NAME} python=${PY_VERSION}
 conda activate ${ENV_NAME}
 ```
 
+!!! tip "Activate the environment in every new terminal"
+    The `cartloader` command is available only while this environment is active. Each time you open a new terminal (or log in to a server, or start a batch job), run `conda activate ${ENV_NAME}` (or `source .venv/bin/activate` for [Section 3.3](#33-alternative-a-virtual-environment-without-conda)) before any `cartloader` command, including those in the tutorials. If the shell reports that `cartloader` is not found, the environment is not active.
+
 ### 2.3 Install Core Dependencies
 
 Install the non-Python dependencies once the environment is active:
 
 ```bash
-conda install -c conda-forge gdal aws-cli imagemagick pigz r-base
+conda install -c conda-forge gdal aws-cli imagemagick pigz r-base jq
 ```
 
 Install only these tools with `conda`. Leave the Python packages (including `parquet-tools`) to `uv` or `pip` in the next section: having the same Python package installed by both `conda` and `pip` is a common source of conflicts.
@@ -149,6 +153,8 @@ cd cartloader
     ```
 
 The optional `[ai]` extra adds the packages for AI annotation of factors and cell clusters: `run_together --anno` / `--anno-deep`, `anno_cartload_folder`, and the `annotate_*` commands. Those commands also need the API key of the provider they call, set as an environment variable (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` or `UMGPT_API_KEY`).
+
+The optional `[atera]` extra (`pip install -e ".[atera]"`) adds `zarr>=3`, which `run_together --platform 10x_atera` needs to read the `*.zarr.zip` files of a 10x Atera bundle. `zarr` 3 needs Python 3.11 or newer. No other platform needs it. See the [10x Atera guide](./vignettes/subregion_tutorials/atera.md#install-the-atera-extra).
 
 !!! note "Why an editable install (`-e`)"
 
@@ -283,6 +289,9 @@ cartloader
 # check the system tools, Python packages and R packages
 python ./installation/check_dependencies.py
 
+# jq is not covered by check_dependencies.py
+which jq
+
 # check that the bundled tools were built
 ls -l submodules/punkst/bin/punkst submodules/spatula/bin/spatula submodules/pmpoint/bin/pmpoint \
       submodules/tippecanoe/tippecanoe submodules/pmtiles/pmtiles submodules/geotiff2pmtiles/geotiff2pmtiles
@@ -309,3 +318,7 @@ cd submodules && bash build.sh
 ```
 
 Both steps matter after each update: new code may need a Python package added to `pyproject.toml` (a stale environment fails with an error such as `requires the 'imagecodecs' package`), and the pipeline passes options that only the tool versions pinned by the repository understand (an outdated build fails with an "unknown option" error or a usage message).
+
+!!! info "Related guides"
+    - Next: [Quick Start Locally](./vignettes/quickstart/run_locally.md), then [How the Pipeline Works](./vignettes/concepts.md).
+    - Errors after an update or a missing tool: [Troubleshooting](./faq/troubleshooting.md).

@@ -4,7 +4,7 @@ from cartloader.utils.feature_filter import read_feature_names, read_feature_row
 
 def parse_arguments(_args):
     parser = argparse.ArgumentParser(
-        prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",
+        prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",
         description="Resolve feature include/exclude lists and regexes into a single feature list file.\n"
                     "Used to restrict a FICTURE2 analysis to a subset of features without altering the "
                     "transcript TSV or the feature list that packaging reads.")

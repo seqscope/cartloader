@@ -54,7 +54,7 @@ def pack_cell_ids(raw):
 
 def parse_arguments(_args):
     parser = argparse.ArgumentParser(
-        prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",
+        prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",
         description="Reformat a 10x Atera output bundle (transcripts/cells/cell_feature_matrix .zarr.zip, "
                     "read in place) into the generic transcript TSV + cell centroid (xy) + cell boundary "
                     "CSVs, plus one cluster CSV per clustering / cell annotation level in the bundle. "

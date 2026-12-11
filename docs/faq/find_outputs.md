@@ -1,29 +1,19 @@
 # Where are outputs written, and which files should I keep?
 
-## With `run_together`
+Everything goes under `--out-dir`: `tsv/` (the converted molecules), `fic/` (the factor models and cell analyses), `mk/` (the done flags) and `cartl/<catalog id>/` (the packaged directory, the part you share). The catalog id is `<out-dir name>-<id>`, or just `<id>` when the two names are the same.
 
-Everything goes under `--out-dir`:
+[Understanding Your Results](../vignettes/results.md) is the full answer. The short version:
 
-```
-<out-dir>/
-├── run_together.mk            # the generated Makefile
-├── run_together.resolved.json # the fully resolved configuration (provenance)
-├── mk/                        # per-stage done flags
-├── tsv/<id>/                  # converted SGE
-├── fic/                       # FICTURE models, decoding, and cell analyses
-└── cartl/<dir>/               # catalog.yaml + PMTiles  ← the deployable result
-```
+| Question | Answer | Details |
+|---|---|---|
+| Where is everything? | The layout of `--out-dir`, for one sample, a joint run and `--out-root` | [Where everything is](../vignettes/results.md#where-everything-is) |
+| Which file do I open first? | `tsv/<id>/xy.png`, then `fic/<model>.factor.info.html`, then `fic/samples/<id>/<id>.<model>_pixel.png` | [What to open first](../vignettes/results.md#what-to-open-first) |
+| Which files record what was done? | `run_together.resolved.json` (every setting), `fic/ficture.multi.params.json` (models and decodes), `cartl/<catalog id>/catalog.yaml` (layers) | [The directories, file by file](../vignettes/results.md#the-directories-file-by-file) |
+| What must I keep? | `cartl/` and `run_together.resolved.json` | [What to keep and what you can delete](../vignettes/results.md#what-to-keep-and-what-you-can-delete) |
+| What can I delete? | `fic/tmp/`, `cartl/<catalog id>/tmp/`; `tsv/` and `fic/` only when you will not change the analysis again | same section |
 
-The packaged directory `<dir>` is `<out-dir name>-<id>`, shortened to `<id>` when the two are equal. A joint multi-sample run writes one such directory per sample plus `cartl/multi-catalog.yaml`.
+Never delete a file that `catalog.yaml` names.
 
-**Keep** `cartl/` (that is what CartoScope reads; upload it as a unit) and `run_together.resolved.json` (it records exactly what was run). `tsv/` and `fic/` are needed to rerun or extend the analysis, e.g. to add a model with a different `--n-factor` without repeating SGE conversion; delete them only when you are done.
-
-## With the individual commands
-
-Each command writes into its own `--out-dir`, plus a manifest that records its key artifacts:
-
-- [`sge_convert`](../reference/sge_convert.md): unified SGE files + `sge_assets.json`
-- [`run_ficture2`](../reference/run_ficture2.md): models and decoding outputs + `ficture.params.json` ([`run_ficture2_multi`](../reference/run_ficture2_multi.md) writes `ficture.multi.params.json`)
-- [`run_cartload2`](../reference/run_cartload2.md): PMTiles layers + `catalog.yaml` (and `ficture_assets.json`)
-
-**Keep** the final manifests and `catalog.yaml`, the PMTiles they reference, and any SGE you plan to reuse. **Remove later**, if needed, intermediate files that the pipeline regenerates, and diagnostic plots or logs you no longer need. Before deleting, confirm your next step does not depend on those files.
+!!! info "Related guides"
+    - What each stage writes and why: [How the Pipeline Works](../vignettes/concepts.md).
+    - A done flag is missing: [Troubleshooting](./troubleshooting.md).

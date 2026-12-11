@@ -43,6 +43,8 @@ docker run --rm -v <host-dir>:<container-dir> hyunminkang/cartloader:latest <com
 
 - `-v` mounts a directory from your machine into the container. Paths in the options must be the **container** paths.
 - `--rm` removes the container when the command finishes; outputs written to a mounted directory stay on your machine.
+- Every tool is built into the image, so no tool-path options are needed.
+- Uploads (`--s3-upload`) need credentials inside the container: mount them read-only, e.g. `-v ${HOME}/.aws:/root/.aws:ro` for AWS.
 - To look around inside the image (the repository is at `/app/cartloader`, the starter data at `/app/data`):
   ```bash
   docker run --rm -it --entrypoint bash hyunminkang/cartloader:latest
@@ -108,15 +110,23 @@ The deployable result is `out/seqscope_hippo/cartl/seqscope_hippo/`: a `catalog.
 
 </div>
 
+### Check Your Run
+
+{%
+  include-markdown "../../../includes/includemd_vigenettes_check_run.md"
+%}
+
+Here `<out-dir>` is `out/seqscope_hippo` and the sample ID is `seqscope_hippo`. This example starts from an already-converted transcript file, so `tsv/seqscope_hippo/xy.png` is not written; start with the factor tables `out/seqscope_hippo/fic/t18_f6.factor.info.html` and `t18_f12.factor.info.html`.
+
 ---
 
 ## Example 2: Xenium Human Kidney (full pipeline)
 
-This example starts from raw Xenium output, so every stage runs: SGE conversion, `FICTURE`, two cell analyses (`CartLoader`'s own, from the Xenium cell boundaries, and an import of the Xenium Ranger clusters), the DAPI image, and packaging.
+This example starts from raw Xenium output, so every stage runs: SGE conversion, `FICTURE`, two cell analyses (`CartLoader`'s own, from the Xenium cell boundaries, and an import of the Xenium Ranger clusters), the DAPI image, and packaging. [How the Pipeline Works](../concepts.md) explains each stage.
 
 ### Input
 
-A human kidney section from [GSE264334](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE264334), repackaged in the standard Xenium output layout and hosted on the [AWS Open Data Registry](https://registry.opendata.aws/) (no AWS account needed):
+A human kidney section from patients with IgA nephropathy ([GSE264334](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE264334); Bull et al. 2024), repackaged in the standard Xenium output layout and hosted on the [AWS Open Data Registry](https://registry.opendata.aws/) (no AWS account needed). It has a 377-gene panel.
 
 ```bash
 # with the AWS CLI
@@ -143,7 +153,35 @@ docker run --rm -v $(pwd):/work hyunminkang/cartloader:latest \
     --threads 4 -j 4
 ```
 
-Without `--width`/`--n-factor`, the Xenium profile's defaults apply (12 µm hexagons; 12, 24, and 48 factors). `--bin-count 50` groups genes into 50 bins for the point layers instead of the default 500, which makes packaging faster for a quick test.
+| Option | Meaning |
+|---|---|
+| `-v $(pwd):/work` | Makes the current directory visible inside the container as `/work`; every path below is a container path. |
+| `--platform 10x_xenium` | Use the Xenium [platform profile](../../reference/supported_platforms.md): it knows the standard Xenium file names and sets the defaults (FICTURE settings, two cell analyses, morphology images, packaging). |
+| `--in-dir` | The Xenium output folder. Its files are found by their standard names, so you do not list them. |
+| `--out-dir` | Where everything is written (`out/gse264334` on your machine). |
+| `--id` | The sample ID. Because it matches the last part of `--out-dir`, the packaged result is `cartl/gse264334/`. |
+| `--bin-count 50` | Number of gene bins for the molecule layers (default `500`); see below. |
+| `--threads 4` | Threads each command uses. |
+| `-j 4` | Commands run at the same time. The cores in use can reach about `-j` × `--threads`. |
+
+No `--width` or `--n-factor` is given, so the profile defaults apply: 12 µm hexagons and three models with 12, 24 and 48 factors (`t12_f12`, `t12_f24`, `t12_f48`). The two cell analyses use the largest model, `t12_f48`.
+
+!!! info "Why `--bin-count 50`?"
+    Packaging writes the molecules as one PMTiles file per **gene bin**, a group of genes chosen so that every bin holds about the same number of molecules. When there are more bins than genes, each gene gets its own file. The kidney panel has 377 genes, so the default of 500 bins would write 377 files; 50 bins write 50 files of 7 or 8 genes each, which packages and uploads faster. For your own data, compare the bin count with the number of genes on your panel.
+
+### Output
+
+The result is in `out/gse264334/cartl/gse264334/`: a `catalog.yaml` plus the PMTiles it references (molecules, three factor models, two cell layers and the `dapi` image).
+
+### Check Your Run
+
+{%
+  include-markdown "../../../includes/includemd_vigenettes_check_run.md"
+%}
+
+Here `<out-dir>` is `out/gse264334` and the sample ID is `gse264334`. Start with `out/gse264334/tsv/gse264334/xy.png` (all molecules; it should show the tissue outline) and the factor tables `out/gse264334/fic/t12_f12.factor.info.html`, `t12_f24.factor.info.html` and `t12_f48.factor.info.html`.
+
+The same run is available as a ready-made shell script; see [Example Scripts](./example_scripts.md).
 
 ---
 
@@ -158,10 +196,10 @@ Without `--width`/`--n-factor`, the Xenium profile's defaults apply (12 µm hexa
 ├── mk/                        # per-stage done flags
 ├── tsv/                       # converted SGE (transcripts, features, coordinate ranges)
 ├── fic/                       # FICTURE models, factor maps, cell analyses
-└── cartl/<id>/                # catalog.yaml + PMTiles  ← the deployable result
+└── cartl/<catalog id>/        # catalog.yaml + PMTiles  ← the deployable result
 ```
 
-Upload `cartl/<id>/` to any web-accessible storage to view it in CartoScope, or let `run_together` do it with `--s3-upload` (see [Publishing](../../reference/run_together.md#publishing)).
+`<catalog id>` is `<out-dir name>-<id>`, shortened to `<id>` when the last part of `--out-dir` is the id itself (as in both examples above, so `cartl/seqscope_hippo/` and `cartl/gse264334/`). `cartl/<catalog id>/` is what CartoScope reads. To upload it to your own S3 bucket, rerun the same command with `--s3-upload --s3-prefix s3://your-bucket/... --collection <name>` and the AWS credentials mount `-v ${HOME}/.aws:/root/.aws:ro`; only the upload stage runs. See [Share and Publish](../publish.md), which also says what is known about opening your own upload in CartoScope. [Understanding Your Results](../results.md) describes every file.
 
 !!! tip "Interrupted or failed run?"
     Rerun the same command: finished steps are skipped. Add `--restart` to rebuild everything. See [Resume or Restart](../../faq/restart_or_resume.md).
@@ -170,6 +208,9 @@ Upload `cartl/<id>/` to any web-accessible storage to view it in CartoScope, or 
 
 ## Next Steps
 
-- Run your own data: [platform tutorials](../intro.md#platform-tutorials) and [Specifying Inputs](../../reference/run_together_inputs.md).
+- Learn what each stage does: [How the Pipeline Works](../concepts.md).
+- A full Xenium section, step by step: [Single Sample with run_together](../pipelines/run_together.md).
+- Run your own data: [platform guides](../intro.md#platform-guides) and [Specifying Inputs](../../reference/run_together_inputs.md).
 - Analyze several samples jointly: [Multiple Samples with run_together](../pipelines/run_together_multi.md).
-- Run the stages one at a time: [Step-by-step](../step_by_step.md).
+- Publish to S3 and annotate: [Share and Publish](../publish.md).
+- Something went wrong: [Troubleshooting](../../faq/troubleshooting.md).

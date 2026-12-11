@@ -8,24 +8,22 @@ Features (typically genes) can be filtered at several points of the pipeline. Mo
 |---------|--------------|------------------|
 | [`sge_convert`](./sge_convert.md#feature-filtering-parameters) | lists and regexes | The transcript TSV at ingest, so everything downstream |
 | [`reformat_cosmx`](./reformat_cosmx.md#feature-filtering) | lists and regexes | The CosMx transcript TSV at ingest |
-| [`run_ficture2`](./run_ficture2.md#key-parameters) | regexes; `--in-feature-ficture` | The LDA model only (the tiled data keep every feature) |
 | [`run_ficture2_multi`](./run_ficture2_multi.md#feature-filters) | lists and regexes | The LDA training/projection only, via [`feature_select`](#resolving-filters-into-one-list-feature_select) |
 | [`run_ficture2_multi_cells`](./run_ficture2_multi_cells.md#feature-filters) | lists and regexes | The per-cell count matrices, so the whole cell analysis |
 | [`feature_filtering`](#filtering-a-feature-table-feature_filtering) | lists, substrings, regexes, types | Rows of any CSV/TSV with a feature column (standalone) |
 | [`feature_select`](#resolving-filters-into-one-list-feature_select) | lists and regexes | Writes one resolved feature list |
 
 !!! tip "Usually run for you"
-    [`run_together`](./run_together.md) passes its ingest filters to `sge_convert`/`reformat_cosmx` and its analysis filters to `run_ficture2_multi`, which calls `feature_select` (see [Feature filtering: two independent layers](./run_together_inputs.md#feature-filtering-two-independent-layers)). This page is for running the filters directly in step-by-step or custom workflows; `feature_filtering` is a standalone add-on that `run_together` does not call.
+    [`run_together`](./run_together.md) passes its ingest filters to `sge_convert`/`reformat_cosmx` and its analysis filters to `run_ficture2_multi`, which calls `feature_select` (see [Feature filtering: two independent layers](./run_together_inputs.md#feature-filtering-two-independent-layers)). This page documents what the filters do, their options, and their outputs; `feature_filtering` is a standalone add-on that `run_together` does not call.
 
-### Regex semantics differ between commands
+### Regex semantics
 
-- **Substring (search)**: `sge_convert`, `reformat_cosmx`, `run_ficture2_multi`, `run_ficture2_multi_cells`, `feature_filtering`, and `feature_select`. A pattern matches if it occurs anywhere in the name; anchor it with `^`/`$` as needed (e.g. `'^mt-'`).
-- **Whole name**: `run_ficture2`, which hands the regexes to `punkst lda4hex` (`std::regex_match`). The pattern must match the entire name, e.g. `'^(mt-.*|Gm[0-9]+)$'` rather than `'^(mt-|Gm[0-9])'`.
+Every command above uses **substring** (search) semantics: a pattern matches if it occurs anywhere in the name; anchor it with `^`/`$` as needed (e.g. `'^mt-'`).
 
 ---
 ## Filtering a feature table (`feature_filtering`)
 
-`feature_filtering` filters the rows of a CSV/TSV (e.g., `feature.clean.tsv.gz`) by feature name, using explicit lists, substrings, regex patterns, or a feature-type reference file. The filtered file can then be used downstream, for example as [`run_ficture2 --in-feature-ficture`](./run_ficture2.md#inputoutput-parameters).
+`feature_filtering` filters the rows of a CSV/TSV (e.g., `feature.clean.tsv.gz`) by feature name, using explicit lists, substrings, regex patterns, or a feature-type reference file. To restrict a factor analysis with the result, pass the kept feature names (one per line) as [`run_ficture2_multi --include-feature-list`](./run_ficture2_multi.md#feature-filters).
 
 ### Requirements
 
@@ -161,7 +159,7 @@ A gzipped CSV/TSV with the rows whose feature passed the filters. If `--out-reco
 
 - by [`run_ficture2_multi`](./run_ficture2_multi.md#feature-filters), which resolves its four filter flags (`--mode include`) against `multi.union_features.tsv` into `multi.selected_features.tsv` and passes it to `lda4hex --features`, restricting the factor analysis without altering the tiled transcripts or the feature list that packaging reads;
 - by [`run_ficture2_multi_cells`](./run_ficture2_multi_cells.md#feature-filters), to fold a list and a regex of the same polarity into one list before `spatula`;
-- by hand, for [`sge_convert`](./sge_convert.md#feature-filtering-parameters) on the MEX platforms, where a list and a regex of the same polarity cannot be combined.
+- for [`sge_convert`](./sge_convert.md#feature-filtering-parameters) on the MEX platforms, where a list and a regex of the same polarity cannot be combined: resolve them into one list first (`sge_convert` suggests this in its error message).
 
 ### Example Usage
 
@@ -200,3 +198,7 @@ cartloader feature_select \
 
 - `--mode include`: the universe features that are in `--include-list` (if given), not in `--exclude-list`, match `--include-regex` (if given), and do not match `--exclude-regex`, in universe order. When every selected feature has a count in the universe, the file starts with a `#feature<TAB>total_count` header and carries the counts; otherwise it lists names only.
 - `--mode exclude`: `--exclude-list` united with the `--in-features` entries matching `--exclude-regex`, one name per line. Include flags are not allowed in this mode, and `--exclude-regex` requires `--in-features`.
+
+!!! info "Related guides"
+    - Ingest filters versus model filters, explained: [How the Pipeline Works](../vignettes/concepts.md).
+    - Recipes for training on a gene list or changing a filter: [Customizing a Run](../vignettes/customize.md).

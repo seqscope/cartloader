@@ -28,7 +28,13 @@ orient2axisorder = {
 
 # Simplified map of equivalent transformations
 def update_orient(rotation, flip_vertical, flip_horizontal, image_f=None):
-    rotation = str(rotation) if rotation is not None else None
+    # Accept int or str; "0", "360", "" and "None" all mean no rotation.
+    rotation = str(rotation).strip() if rotation is not None else None
+    if rotation in ("", "0", "360", "None", "none"):
+        rotation = None
+    if rotation is not None and rotation not in ("90", "180", "270"):
+        raise ValueError(f"Invalid rotate value ({rotation}){' for ' + str(image_f) if image_f else ''}. "
+                         f"Rotation must be empty (or 0), 90, 180, or 270.")
     orient_map = {
         # No transformation
         (None, False, False): (None, False, False),
@@ -61,12 +67,6 @@ def update_orient(rotation, flip_vertical, flip_horizontal, image_f=None):
         ("90", True, True): ("90", True, True),
         ("270", False, False): ("90", True, True),  # Equivalent to Rotate 90° + flip both
     }
-
-    if rotation is not None:
-        if isinstance(rotation, int):
-            rotation = str(rotation)
-            if rotation not in ["90", "180", "270"]:
-                raise ValueError(f"Error: Invalid rotate value ({rotation}){'for'+image_f if image_f else ''}. Rotation must be None, 90, 180, or 270.")
 
     new_rot, new_vflip, new_hflip = orient_map.get(
         (rotation, flip_vertical, flip_horizontal)

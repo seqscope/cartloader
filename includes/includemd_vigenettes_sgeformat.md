@@ -3,7 +3,6 @@
 
     ```text
     X        Y        gene     count
-    295.29   1422.35  Myo3a    0
     1745.54  1110.72  Med14    1
     1745.54  1110.72  Ntpcr    1
     ```
@@ -11,7 +10,9 @@
     * `X`: X coordinates in um
     * `Y`: Y coordinates in um
     * `gene`: gene symbols
-    * `count`: expression count per pixel per gene
+    * `count`: expression count per pixel per gene (rows with a count of zero are not written)
+
+    On platforms that assign molecules to cells, a fifth column `cell_id` follows, and a profile may keep more columns after it (see [How the Pipeline Works](../docs/vignettes/concepts.md#ingest)).
 
 ??? "`feature.clean.tsv.gz`: UMI counts on a per-gene basis in TSV"
 

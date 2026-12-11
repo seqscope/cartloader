@@ -506,12 +506,6 @@ def _parse_int_csv(value):
     return [int(x) for x in value.split(",")] if value else []
 
 
-def _fit_widths(args, train_width):
-    if hasattr(args, "fit_width") and getattr(args, "fit_width") is not None:
-        return _parse_int_csv(getattr(args, "fit_width"))
-    return [train_width]
-
-
 def define_lda_runs(
     args,
     *,
@@ -566,12 +560,9 @@ def define_lda_runs(
     return train_params
 
 
-def define_training_runs(args, **kwargs):
-    return define_lda_runs(args, **kwargs)
-
 def define_decode_runs(args, **kwargs):
     decode_runs = []
-    train_params = define_training_runs(args, **kwargs)
+    train_params = define_lda_runs(args, **kwargs)
     for train_param in train_params:
         model_type = train_param["model_type"]
         train_width = train_param["train_width"]
@@ -579,7 +570,7 @@ def define_decode_runs(args, **kwargs):
         model_id = train_param["model_id"]
         model_prefix = os.path.join(args.out_dir, model_id)
         model_path = f"{model_prefix}.model.tsv"
-        fit_widths = _fit_widths(args, train_width)
+        fit_widths = [train_width]
         for fit_width in fit_widths:
             #decode_id = f"{model_id}_p{fit_width}_a{args.anchor_res}"
             decode_id = f"{model_id}_pixel"

@@ -1,7 +1,7 @@
 # Annotate Factors with an LLM (`annotate_factors_with_llm`)
 
 !!! tip "Usually run for you"
-    [`run_together --anno-deep`](./run_together.md#publishing) runs this command through [`anno_cartload_folder --deep`](./anno_cartload_folder.md), once per factor model, and records the result in the catalog. This page is for running the annotator directly, step by step.
+    [`run_together --anno-deep`](./run_together.md#publishing) runs this command through [`anno_cartload_folder --deep`](./anno_cartload_folder.md), once per factor model, and records the result in the catalog. This page documents what the stage does, its options, and its outputs.
 
 ## Overview
 
@@ -143,3 +143,6 @@ With the default stem `<prefix>-alias-ai`:
 - `<stem>.html`: Self-contained report with an overview, the factor table, interactive dotplots, and run details.
 - `<stem>.llm/`: Requests and responses of every LLM call (reused on re-runs unless `--no-reuse`).
 - `<stem>.candidates.json`: The merged candidate list (with `--candidates auto`).
+
+!!! info "Related guides"
+    - Setting up a provider and API key from `run_together` (`--anno-deep`): [Share and Publish](../vignettes/publish.md).

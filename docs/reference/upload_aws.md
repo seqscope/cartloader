@@ -1,7 +1,7 @@
 # Upload to AWS S3
 
 !!! tip "Usually run for you"
-    [`run_together`](./run_together.md#publishing) uploads each packaged sample (and, for joint runs, `multi-catalog.yaml` with the shared files) with its own `--s3-upload` stage, to `<s3-prefix>/batch=<YYYY_MM>/<collection>/<dir>`. Use `upload_aws` to upload a packaged directory directly, to any S3 path.
+    [`run_together`](./run_together.md) uploads each packaged sample (and, for joint runs, `multi-catalog.yaml` with the shared files) with its own `--s3-upload` stage, to `<s3-prefix>/batch=<YYYY_MM>/<collection>/<dir>`; see [Share and Publish](../vignettes/publish.md#upload-to-aws-s3). Use `upload_aws` to upload a packaged directory directly, to any S3 path.
 
 ## Overview
 
@@ -15,9 +15,22 @@ Use `upload_aws` to publish `CartLoader` outputs (PMTiles, factor files, and the
     - [Why did my AWS upload fail, and how can I fix it?](../faq/aws_upload_failures.md)
 
 ---
+## `--s3-upload` or `upload_aws`?
+
+| | `run_together --s3-upload` | `upload_aws` |
+|---|---|---|
+| When it runs | As the last stage of the pipeline | By hand, on a finished packaged directory |
+| Destination | Fixed layout `<s3-prefix>/batch=<batch>/<collection>/<catalog id>/` | Any `--s3-dir` you give |
+| Joint run | Uploads every sample, then `multi-catalog.yaml` and the shared files | Uploads the sample directories you name; **not** `multi-catalog.yaml` or the shared files next to it |
+| Copy method | `aws s3 sync`: a file is sent when missing, different in size, or newer locally | `aws s3 cp` of every file, skipped on reruns by local done flags |
+| Record of completion | `mk/upload.<id>.done` in the run's output directory | `cartload.aws.done` and `<file>.aws.done` inside the packaged directory |
+
+Use `--s3-upload` for the standard layout. Use `upload_aws` to share one sample of a joint run on its own, or to place a directory at a path that does not follow the `batch=/collection/` layout.
+
+---
 ## Requirements
 
-- A packaged directory with a `catalog.yaml`, from [`run_cartload2`](./run_cartload2.md) (or each sample directory of [`run_cartload2_multi`](./run_cartload2_multi.md)). Every file the catalog references must exist locally.
+- A packaged directory with a `catalog.yaml`: a `cartl/<catalog id>/` written by [`run_together`](./run_together.md) (packaged by [`run_cartload2`](./run_cartload2.md), or per sample by [`run_cartload2_multi`](./run_cartload2_multi.md)). Every file the catalog references must exist locally.
 - AWS CLI installed and configured (e.g., `aws configure`).
 
 ---
@@ -39,10 +52,33 @@ Writes a Makefile (`--makefn`, inside `--in-dir`) with one upload target per gro
     DATA_ID="EXAMPLE_ID"                # dataset identifier
 
     cartloader upload_aws \
-      --in-dir /path/to/cartload2/output \
+      --in-dir /path/to/out/cartl/sample_dir \
       --s3-dir "${AWS_DIR}/${DATA_ID}" \
       --n-jobs 10
     ```
+
+=== "One Sample of a Joint Run"
+    ```bash
+    # a joint run with --out-dir /work/projA/cohort packages each sample as cartl/cohort-<sample_id>/
+    cartloader upload_aws \
+      --in-dir /work/projA/cohort/cartl/cohort-sampleA \
+      --s3-dir s3://your-bucket/shared/cohort-sampleA
+    ```
+
+    Each sample directory of a joint run is self-contained (it carries its own copy of the shared model files), so it can be shared without the rest of the collection.
+
+=== "Docker"
+    ```bash
+    docker run --rm -v ${work_dir}:/data \
+      -v ${HOME}/.aws:/root/.aws:ro \
+      hyunminkang/cartloader:latest \
+      upload_aws \
+      --in-dir /data/out/cartl/sample_dir \
+      --s3-dir s3://your-bucket/path/to/sample_dir \
+      --n-jobs 10
+    ```
+
+    `~/.aws` is mounted read-only so the container can use your AWS credentials; `--in-dir` is a path inside the container.
 
 === "Collection Upload (Multiple Datasets)"
 
@@ -51,7 +87,7 @@ Writes a Makefile (`--makefn`, inside `--in-dir`) with one upload target per gro
     COLLECTION_ID="EXAMPLE_COLLECTION_ID"    # collection identifier
     IN_LIST=/path/to/dirs.tsv                # one sub-directory name per line; no header
     cartloader upload_aws \
-      --in-dir /path/to/parent_cartload_outputs \
+      --in-dir /path/to/out/cartl \
       --s3-dir "${AWS_DIR}/${COLLECTION_ID}" \
       --in-list ${IN_LIST} \
       --n-jobs 10
@@ -66,7 +102,7 @@ Writes a Makefile (`--makefn`, inside `--in-dir`) with one upload target per gro
           * For a `run_cartload2_multi` output, the subdirectories are named `<multi_id>-<sample_id>`; list those names. Collection mode uploads only the subdirectories, not the root `multi-catalog.yaml` or the shared factor files next to it.
 
         ```
-        /path/to/parent_cartload_outputs/   # defined by `--in-dir`
+        /path/to/out/cartl/   # defined by `--in-dir`
         ├── SAMPLE_001      # listed in `--in-list`
         │   ├── catalog.yaml
         │   ├── ...         # SGE assets (e.g., genes_all.pmtiles)
@@ -128,4 +164,7 @@ Use at most one of these flags: combining two or more uploads nothing.
 
 - Files uploaded under `--s3-dir` (per-dataset subdirectories in collection mode).
 - `<in-dir>/upload_aws.mk` (always written, also in dry-run mode).
-- Flag files: `cartload.aws.done` in each dataset directory and `<file>.aws.done` next to each uploaded optional or basemap file.
+- Done flags: `cartload.aws.done` in each dataset directory and `<file>.aws.done` next to each uploaded optional or basemap file.
+
+!!! info "Related guides"
+    - What a packaged directory contains: [Understanding Your Results](../vignettes/results.md).

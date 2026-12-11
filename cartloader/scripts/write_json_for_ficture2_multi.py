@@ -7,7 +7,7 @@ from cartloader.utils.utils import write_json, reconcile_field
 
 def parse_arguments(_args):
     """Parse command-line arguments."""
-    parser = argparse.ArgumentParser(prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}", 
+    parser = argparse.ArgumentParser(prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}", 
                                      description="Write a JSON file to summarize the parameters.")
     parser.add_argument('--out-dir', required=True, type=str, help='Output directory')
     parser.add_argument('--out-json', type=str, default=None, help='Path to the output JSON file. Default: <out-dir>/ficture.params.json')
@@ -49,7 +49,7 @@ def build_sge_data(args, old_data):
             assert path is not None, f"Path not provided: --{key.replace('_', '-')}"
             if key == "in_tiled":
                 assert os.path.exists(path + ".tsv"), f"File not found: {path}.tsv ( --{key.replace('_', '-')})"
-                assert os.path.exists(path + ".index"), f"File not found: {path}.bin ( --{key.replace('_', '-')})"
+                assert os.path.exists(path + ".index"), f"File not found: {path}.index ( --{key.replace('_', '-')})"
             else:
                 assert os.path.exists(path), f"File not found: {path} ( --{key.replace('_', '-')})"
         return new_sge
@@ -65,14 +65,14 @@ def build_sge_data(args, old_data):
             assert old_path is not None, f"Path for --{key.replace('_', '-')} not provided and not present in existing JSON."
             if key == "in_tiled":
                 assert os.path.exists(old_path + ".tsv"), f"File not found: {old_path}.tsv (from existing JSON for --{key.replace('_', '-')})"
-                assert os.path.exists(old_path + ".index"), f"File not found: {old_path}.bin (from existing JSON for --{key.replace('_', '-')})"
+                assert os.path.exists(old_path + ".index"), f"File not found: {old_path}.index (from existing JSON for --{key.replace('_', '-')})"
             else:
                 assert os.path.exists(old_path), f"File not found: {old_path} (from existing JSON for --{key.replace('_', '-')})"
             final_sge[key] = old_path
         else:
             if key == "in_tiled":
                 assert os.path.exists(new_path + ".tsv"), f"File not found: {new_path}.tsv ( --{key.replace('_', '-')})"
-                assert os.path.exists(new_path + ".index"), f"File not found: {new_path}.bin ( --{key.replace('_', '-')})"
+                assert os.path.exists(new_path + ".index"), f"File not found: {new_path}.index ( --{key.replace('_', '-')})"
             else:
                 assert os.path.exists(new_path), ( f"File not found: {new_path} ( --{key.replace('_', '-')})")
                 
