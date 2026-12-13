@@ -102,6 +102,13 @@ if ( args$tsv_manifold == args$tsv_clust ) {
   ## remove the leading '#' in the first column name if exists
   setnames(df_clust, 1, sub("^#", "", names(df_clust)[1]))
 
+  ## A cluster file without any row (a sample none of whose cells has a cluster) gives
+  ## fread nothing to infer the id types from: take them from the manifold's.
+  if (nrow(df_clust) == 0) {
+    for (id_col in intersect(args$tsv_colname_ids, intersect(names(df_clust), names(df_manifold)))) {
+      storage.mode(df_clust[[id_col]]) <- storage.mode(df_manifold[[id_col]])
+    }
+  }
   log_message("Joining two input files")
   plot_dt <- left_join(df_manifold, df_clust, by = args$tsv_colname_ids)
 }

@@ -3650,11 +3650,22 @@ def convert_cell_metadata(cid, spec, grp_sids, cfg, sge_root, report_sids=None):
                  f"{dup.drop_duplicates(['sample_id', 'cell_id']).shape[0]} cell(s) are affected.")
     labelled = set(lab["sample_id"].unique())
     missing = [sid for sid in grp_sids if sid not in labelled]
-    if missing:
+    if len(missing) == len(grp_sids):
         sys.exit(f"ERROR: {path} ({what}) has no labelled cell for sample(s) "
-                 f"{', '.join(missing)}. Every sample decoded together needs labels: sample ids "
-                 f"must equal the run's ({', '.join(grp_sids)}), and an empty, NA or NaN label "
-                 f"does not count.")
+                 f"{', '.join(missing)}. The analysis needs labels for at least one sample "
+                 f"decoded together: sample ids must equal the run's ({', '.join(grp_sids)}), "
+                 f"and an empty, NA or NaN label does not count.")
+    for sid in missing:
+        if report_sids is not None and sid not in report_sids:
+            continue
+        # The clusters come from the labelled samples; this one is decoded with them and
+        # its cells are kept, without a cluster (see run_ficture2_multi_cells).
+        say_for(cfg, f"WARNING: {path} ({what}) has no labelled cell for sample(s) ", sid,
+                f" (sample ids must equal the run's, and an empty, NA or NaN label does not "
+                f"count). The clusters are those of the other {len(grp_sids) - len(missing)} "
+                f"sample(s): these samples get the pixel-level map, and their cells are kept "
+                f"without a cluster and without a UMAP of their own. With --cell-fit each "
+                f"such cell still gets its best-fitting cluster (maxK, maxP).")
     counts = lab["label"].value_counts()
     order = sorted(counts.index, key=lambda label: (-counts[label], label))
     if len(order) > CELL_METADATA_MAX_CLUSTERS:
@@ -3682,7 +3693,8 @@ def convert_cell_metadata(cid, spec, grp_sids, cfg, sge_root, report_sids=None):
             {"sample_id": umap["sample"], "cell_id": umap["cell"], "x": umap["x"], "y": umap["y"]},
             grp_sids, cfg, uwhat)
         umap_path = _write_if_changed(os.path.join(sge_root, f"umap.{cid}.tsv.gz"),
-                                      _canonical_umap(udf, lab, None if in_table else df, grp_sids,
+                                      _canonical_umap(udf, lab, None if in_table else df,
+                                                      [sid for sid in grp_sids if sid in labelled],
                                                       umap["path"], uwhat, cfg))
         deps.append(umap_path)
     return {"alias": alias, "umap": umap_path, "deps": deps}
@@ -3722,13 +3734,19 @@ def _canonical_umap(udf, lab, cells, grp_sids, path, what, cfg):
     # Each sample's UMAP is its own rows of this table, and packaging cannot tile none.
     have = set(udf["sample_id"].unique())
     missing = [sid for sid in grp_sids if sid not in have]
-    if missing:
-        sys.exit(f"ERROR: {path} ({what}) has no UMAP coordinates for any labelled cell of "
-                 f"sample(s) {', '.join(missing)}; check that its sample and cell ids match "
-                 f"the metadata table's.")
+    if missing and len(missing) == len(grp_sids):
+        sys.exit(f"ERROR: {path} ({what}) has no UMAP coordinates for any labelled cell (sample(s) "
+                 f"{', '.join(missing)}); check that its sample and cell ids match the metadata "
+                 f"table's. To have the UMAP computed instead, do not supply one: leave out "
+                 f"'umap', and name no UMAP columns that exist in the metadata table.")
+    for sid in missing:
+        say_for(cfg, f"WARNING: {path} ({what}) has no UMAP coordinates for any labelled cell of "
+                     f"sample(s) ", sid,
+                f" (check that its sample and cell ids match the metadata table's): they get no "
+                f"UMAP of their own for this analysis, only the shared one.")
     n_lab, n_umap = lab.groupby("sample_id").size(), udf.groupby("sample_id").size()
     for sid in grp_sids:
-        if n_umap[sid] < n_lab[sid]:
+        if sid not in missing and n_umap[sid] < n_lab[sid]:
             say_for(cfg, f"WARNING: {path} ({what}): labelled cells without a UMAP position (no row, "
                          f"or empty/NA coordinates) are absent from the UMAP layer: ",
                     f"{sid}: {n_lab[sid] - n_umap[sid]} of {n_lab[sid]} cells", ".")

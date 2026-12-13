@@ -92,7 +92,7 @@ def parse_arguments(_args):
     aux_params.add_argument('--boundaries-units-key', type=str, default="microns_per_pixel", help='Key in the third-column SCALE_JSON giving microns per pixel; centroids are rescaled by this value into microns (default: microns_per_pixel)')
     aux_params.add_argument('--zero-based-clust-id', action='store_true', default=False, help='Whether the cluster IDs in the existing cluster files provided by --list-cluster are zero-based. By default, it is assumed that the cluster IDs are one-based and will be converted to zero-based by subtracting 1. If the cluster IDs are already zero-based, please turn on this option to avoid incorrect cluster ID conversion.')
 
-    aux_params.add_argument('--drop-unclustered-cells', action='store_true', default=False, help='Requires --list-cluster. Treat the supplied cluster files as the complete cell set of this analysis: cells without a cluster are left out of the per-cell scatter (cell XY) and the UMAP tables instead of being kept as NA, and the output JSON is flagged so packaging also leaves them out of the cell-boundary layer. A sample with no entry in --list-cluster is an error rather than given a placeholder NA cluster, per-sample colour maps cover every cluster of the shared set, and the cluster files become prerequisites so a changed file rebuilds the analysis. The pixel-level decode still labels every pixel.')
+    aux_params.add_argument('--drop-unclustered-cells', action='store_true', default=False, help='Requires --list-cluster. Treat the supplied cluster files as the complete cell set of this analysis: cells without a cluster are left out of the per-cell scatter (cell XY) and the UMAP tables instead of being kept as NA, and the output JSON is flagged so packaging also leaves them out of the cell-boundary layer. A sample with no entry in --list-cluster is an error rather than given a placeholder NA cluster; a sample whose cluster file has no row keeps all its cells with cluster NA and takes the shared cluster summaries, as long as another sample has clusters. Per-sample colour maps cover every cluster of the shared set, and the cluster files become prerequisites so a changed file rebuilds the analysis. The pixel-level decode still labels every pixel.')
     aux_params.add_argument('--umap-tsv', type=str, help='Path to an existing joint UMAP embedding to use instead of computing one: a tab-delimited file (optionally gzipped) with the header sample_id, cell_id, UMAP1, UMAP2. If provided, create_umap.r is not run for any sample count; the rows whose cell has a cluster form the shared UMAP, and each sample\'s UMAP is the subset of the same embedding with that exact sample_id. Coordinates are used as given.')
 
     # AUX gene-filtering params
@@ -128,6 +128,16 @@ def parse_arguments(_args):
         sys.exit(1)
 
     return parser.parse_args(_args)
+
+def cluster_file_has_rows(path):
+    """Whether a --list-cluster file ([cell_id, cluster], optional header) assigns any cell."""
+    with flexopen(path, "rt") as rf:
+        for i, line in enumerate(rf):
+            toks = line.strip().replace(",", "\t").replace(" ", "\t").split("\t")
+            if len(toks) >= 2 and (i > 0 or toks[-1].replace('"', '').isdigit()):
+                return True
+    return False
+
 
 def resolve_feature_filter_flags(args):
     """Build the feature-filter flags shared by mex2sptsv / pixel2sptsv.
@@ -346,6 +356,38 @@ def run_ficture2_multi_cells(_args):
     # draw_manifold_clust.r left-joins clusters onto the cells; this turns that into
     # "cells with a cluster only".
     drop_flag = " --drop-missing" if args.drop_unclustered_cells else ""
+    # Under --drop-unclustered-cells a sample whose cluster file has no row (none of its
+    # cells was given a cluster, e.g. a sample the supplied labels do not cover) cannot be
+    # "the cells with a cluster": its cells are all kept, with cluster NA, and the
+    # summaries made per sample from its clusters are the shared ones instead. --cell-fit
+    # still fits every cell of it. The pixel decode is unaffected (it uses the shared model).
+    unlabelled_samples = set()
+    if args.drop_unclustered_cells:
+        with flexopen(args.list_cluster, "rt") as rf:
+            for line in rf:
+                toks = line.rstrip("\r\n").split("\t")
+                if len(toks) == 2 and toks[0] in in_samples and os.path.exists(toks[1]) and not cluster_file_has_rows(toks[1]):
+                    unlabelled_samples.add(toks[0])
+        if unlabelled_samples:
+            if len(unlabelled_samples) == len(in_samples):
+                raise ValueError(f"No cluster file in --list-cluster {args.list_cluster} has a row: --drop-unclustered-cells needs a cluster for at least one cell.")
+            logger.warning(f"No cell of sample(s) {', '.join(s for s in in_samples if s in unlabelled_samples)} has a cluster in --list-cluster: their cells are kept with cluster NA, and their per-sample cluster summaries (pseudobulk, DE, heatmap) are copies of the shared ones")
+    # A supplied embedding (--umap-tsv) may have no row for a sample: that sample then has
+    # no UMAP of its own (the shared one still covers the others). A sample without any
+    # cluster has none either, as the embedding is joined to the clustered cells.
+    no_umap_samples = set(unlabelled_samples)
+    if args.umap_tsv is not None:
+        with flexopen(args.umap_tsv, "rt") as rf:
+            i_s = rf.readline().rstrip("\r\n").split("\t").index("sample_id")
+            umap_samples = {line.split("\t", i_s + 1)[i_s].rstrip("\r\n") for line in rf}
+        absent = [s for s in in_samples if s not in umap_samples and s not in unlabelled_samples]
+        if len(absent) + len(unlabelled_samples) == len(in_samples):
+            raise ValueError(f"--umap-tsv {args.umap_tsv} has no row for any sample of this run ({', '.join(in_samples)}).")
+        if absent:
+            logger.warning(f"--umap-tsv {args.umap_tsv} has no row for sample(s) {', '.join(absent)}: they get no per-sample UMAP")
+            no_umap_samples.update(absent)
+    def sample_drop_flag(sample_id):
+        return "" if sample_id in unlabelled_samples else drop_flag
 
     ## create cell-based SPTSV files
     if args.sptsv:
@@ -663,7 +705,7 @@ def run_ficture2_multi_cells(_args):
                 continue
             xy_samples.add(sample_id)   # a per-cell scatter (cell.xy) is produced below
             draw_manifold_rscript=f"{repo_dir}/cartloader/r/draw_manifold_clust.r"
-            cmd = f"{args.R} '{draw_manifold_rscript}' --tsv-manifold '{metaf}' --tsv-clust '{sample_leiden_prefix}.tsv.gz' --tsv-colname-x X --tsv-colname-y Y --out '{sample_leiden_prefix}.xy.png' --out-tsv '{sample_leiden_prefix}.xy.tsv.gz' --tsv-colname-clust topK{drop_flag}"
+            cmd = f"{args.R} '{draw_manifold_rscript}' --tsv-manifold '{metaf}' --tsv-clust '{sample_leiden_prefix}.tsv.gz' --tsv-colname-x X --tsv-colname-y Y --out '{sample_leiden_prefix}.xy.png' --out-tsv '{sample_leiden_prefix}.xy.tsv.gz' --tsv-colname-clust topK{sample_drop_flag(sample_id)}"
             cmds.append(cmd)
             merge_cmd += f"[ -f '{sample_leiden_prefix}.xy.done' ] && "
             cmds.append(f"[ -f '{sample_leiden_prefix}.xy.tsv.gz' ] && [ -f '{sample_leiden_prefix}.xy.png' ] && touch '{sample_leiden_prefix}.xy.done'" )
@@ -753,6 +795,9 @@ def run_ficture2_multi_cells(_args):
             sample_lda_prefix = f"{args.out_dir}/samples/{sample_id}/{sample_id}.{args.out_prefix}.lda"
             sample_leiden_prefix = f"{args.out_dir}/samples/{sample_id}/{sample_id}.{args.out_prefix}.leiden"
             sample_umap_prefix = f"{args.out_dir}/samples/{sample_id}/{sample_id}.{args.out_prefix}"
+            if args.umap_tsv is not None and sample_id in no_umap_samples:
+                # the supplied embedding has no clustered cell of this sample: no UMAP for it
+                continue
             if args.umap_tsv is not None:
                 cmds.extend(cmds_supplied_umap(f"{sample_leiden_prefix}.tsv.gz", sample_umap_prefix, sample_id))
                 sample_umap_deps = [f"{leiden_prefix}.done", f"{umap_prefix}.umap.multi.done", args.umap_tsv]
@@ -764,7 +809,7 @@ def run_ficture2_multi_cells(_args):
                 cmds.append(cmd)
 
                 draw_manifold_rscript=f"{repo_dir}/cartloader/r/draw_manifold_clust.r"
-                cmd = f"{args.R} '{draw_manifold_rscript}' --tsv-manifold '{sample_umap_prefix}.umap.tsv.gz' --tsv-clust '{sample_leiden_prefix}.tsv.gz' --tsv-colname-x UMAP1 --tsv-colname-y UMAP2 --out '{sample_umap_prefix}.umap.png' --out-tsv '{sample_umap_prefix}.umap.leiden.tsv.gz' --tsv-colname-clust topK{drop_flag}"
+                cmd = f"{args.R} '{draw_manifold_rscript}' --tsv-manifold '{sample_umap_prefix}.umap.tsv.gz' --tsv-clust '{sample_leiden_prefix}.tsv.gz' --tsv-colname-x UMAP1 --tsv-colname-y UMAP2 --out '{sample_umap_prefix}.umap.png' --out-tsv '{sample_umap_prefix}.umap.leiden.tsv.gz' --tsv-colname-clust topK{sample_drop_flag(sample_id)}"
                 cmds.append(cmd)
                 sample_umap_deps = [f"{sample_lda_prefix}.done", f"{leiden_prefix}.done", f"{umap_prefix}.umap.multi.done"]
             cmds.append(f"[ -f '{sample_umap_prefix}.umap.leiden.tsv.gz' ] && [ -f '{sample_umap_prefix}.umap.png' ] && touch '{sample_umap_prefix}.umap.done'" )
@@ -797,7 +842,11 @@ def run_ficture2_multi_cells(_args):
             sample_sptsv_prefix = f"{args.out_dir}/samples/{sample_id}/{sample_id}.{args.out_prefix}.sptsv"
             sample_leiden_prefix = f"{args.out_dir}/samples/{sample_id}/{sample_id}.{args.out_prefix}.leiden"
             sample_pseudobulk_prefix = f"{args.out_dir}/samples/{sample_id}/{sample_id}.{args.out_prefix}.leiden.pseudobulk"
-            cmd = f"{args.spatula} sptsv2model --min-count {args.min_ct_per_feature_cell_sample} --tsv '{sample_sptsv_prefix}.tsv' --clust '{sample_leiden_prefix}.tsv.gz' --features '{sample_sptsv_prefix}.feature.counts.tsv' --json '{sample_sptsv_prefix}.json' --out '{sample_pseudobulk_prefix}.tsv'"
+            if sample_id in unlabelled_samples:
+                # no cluster to sum this sample's cells by: its pseudobulk is the shared one
+                cmd = f"cp '{pseudobulk_prefix}.tsv' '{sample_pseudobulk_prefix}.tsv'"
+            else:
+                cmd = f"{args.spatula} sptsv2model --min-count {args.min_ct_per_feature_cell_sample} --tsv '{sample_sptsv_prefix}.tsv' --clust '{sample_leiden_prefix}.tsv.gz' --features '{sample_sptsv_prefix}.feature.counts.tsv' --json '{sample_sptsv_prefix}.json' --out '{sample_pseudobulk_prefix}.tsv'"
             cmds.append(cmd)
 
             sample_pseudobulk_deps = [f"{sptsv_prefix}.done", f"{leiden_prefix}.done"]
@@ -865,6 +914,17 @@ def run_ficture2_multi_cells(_args):
             sample_leiden_prefix = f"{args.out_dir}/samples/{sample_id}/{sample_id}.{args.out_prefix}.leiden"
             sample_pseudobulk_prefix = f"{args.out_dir}/samples/{sample_id}/{sample_id}.{args.out_prefix}.leiden.pseudobulk"
             sample_heatmap_prefix = f"{args.out_dir}/samples/{sample_id}/{sample_id}.{args.out_prefix}.heatmap"
+            if sample_id in unlabelled_samples:
+                # No cluster of its own: the DE table, the cluster report and the heatmap
+                # of this sample are the shared ones (its pseudobulk already is).
+                for ext in (".de.tsv", ".factor.info.tsv"):
+                    cmds.append(f"cp '{pseudobulk_prefix}{ext}' '{sample_pseudobulk_prefix}{ext}'")
+                for ext in (".pdf", ".normfrac.tsv", ".counts.tsv"):
+                    cmds.append(f"cp '{heatmap_prefix}{ext}' '{sample_heatmap_prefix}{ext}'")
+                cmds.append(f"[ -f '{sample_heatmap_prefix}.pdf' ] && touch '{sample_heatmap_prefix}.done'" )
+                mm.add_target(f"{sample_heatmap_prefix}.done", [f"{sample_lda_prefix}.done", f"{leiden_prefix}.done", f"{sample_pseudobulk_prefix}.done", f"{heatmap_prefix}.multi.done"], cmds)
+                deps.append(f"{sample_heatmap_prefix}.done")
+                continue
 
             ## perform DE test on the cell pseudobulk matrix
             cmd = f"{args.spatula} diffexp-model-matrix --tsv1 '{sample_pseudobulk_prefix}.tsv' --out '{sample_pseudobulk_prefix}' --min-count {args.de_min_ct_per_feature} --max-pval {args.de_max_pval} --min-fc {args.de_min_fold}"
@@ -1087,10 +1147,11 @@ def run_ficture2_multi_cells(_args):
                 "tsv": f"{shared_prefix}.umap.leiden.tsv.gz",
                 "png": f"{shared_prefix}.umap.png"
             }
-            out_manifolds["sample"]["umap"] = {
-                "tsv": f"{sample_prefix}.umap.leiden.tsv.gz",
-                "png": f"{sample_prefix}.umap.png"
-            }
+            if not (args.umap_tsv is not None and sample in no_umap_samples):
+                out_manifolds["sample"]["umap"] = {
+                    "tsv": f"{sample_prefix}.umap.leiden.tsv.gz",
+                    "png": f"{sample_prefix}.umap.png"
+                }
 
         out_cell_params = { 
             "model_type": "lda",
@@ -1121,7 +1182,7 @@ def run_ficture2_multi_cells(_args):
             if sample in xy_samples:
                 out_cell_params["cell_xy_path"] = f"{sample_prefix}.leiden.xy.tsv.gz"
             out_cell_params["cluster_path"] = f"{sample_prefix}.leiden.tsv.gz"
-            if args.drop_unclustered_cells:
+            if args.drop_unclustered_cells and sample not in unlabelled_samples:
                 # read by run_cartload2 to leave clusterless cells out of the boundary layer
                 out_cell_params["drop_unclustered_cells"] = True
             
