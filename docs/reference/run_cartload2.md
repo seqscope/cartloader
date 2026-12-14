@@ -185,6 +185,7 @@ The SGE is read from `--fic-dir`.
     **UMAP**:
 
     * `--skip-umap` (flag): Skip UMAP PMTiles and copied UMAP files even if UMAP inputs exist.
+    * `--skip-umap-png` (flag): Package the UMAP PMTiles and tables but no UMAP figure (`.umap.png`, `.umap.single.prob.png`); the catalog `umap` entries then have no `png` or `ind_png` key. A figure the analysis did not make (its own `--skip-umap-png`) is left out either way.
     * `--umap-colname-factor` (str): Dominant-factor column in the UMAP TSV (default: `topK`).
     * `--umap-colname-x` / `--umap-colname-y` (str): UMAP coordinate columns (default: `UMAP1` / `UMAP2`).
     * `--umap-min-zoom` / `--umap-max-zoom` (int): UMAP PMTiles zoom range (default: `0` / `18`).

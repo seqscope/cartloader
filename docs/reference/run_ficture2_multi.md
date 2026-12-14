@@ -28,7 +28,7 @@ It also projects each model onto every sample, draws UMAPs of the hexagons, and 
 - `--in-list`: a headerless, tab-delimited file with one line per sample: `<sample_id>` and the path to its transcript‑indexed SGE TSV (no blank or comment lines). Each transcript TSV has one header line; by default its first four columns are X, Y, feature, count (the [unified SGE format](./sge_convert.md#unified-sge-matrix)). `run_together` writes this file for you as `<out-dir>/tsv/in_list.tsv`, pointing at each sample's `<out-dir>/tsv/<sample>/transcripts.unsorted.tsv.gz`.
 - `punkst`: `--ficture2` must point to a repository containing `bin/punkst` and `ext/py/factor_report.py` (default: the submodule `<cartloader_dir>/submodules/punkst`).
 - `spatula` (default: `<cartloader_dir>/submodules/spatula/bin/spatula`), `gzip`, `sort`, and `python3`.
-- R (`Rscript` on the `PATH`) for the UMAPs, unless `--skip-umap` or `--prepare-only`.
+- R (`Rscript` on the `PATH`) for the UMAPs, unless `--skip-umap` or `--prepare-only`. With `--skip-umap-png` R still computes the UMAP coordinates but draws no figure.
 - `cartloader` on the `PATH` (the Makefile calls `cartloader feature_select` and `cartloader write_json_for_ficture2_multi`).
 
 The Docker image `hyunminkang/cartloader` contains all of these.
@@ -241,6 +241,7 @@ Config keys inside `ficture_defaults` apply to every FICTURE analysis; the same 
 | `--seed` | Random seed | 1 | not passed |
 | `--cmap-file` | Colour map TSV; its first `n_factor` colours are used | `<cartloader_dir>/assets/default_color_map.tsv` | not passed |
 | `--skip-umap` | Skip the UMAPs | off | not passed (UMAPs are always built) |
+| `--skip-umap-png` | Build the UMAP tables but draw no figure (`.umap.png`, `.umap.single.prob.png`); the manifests then name none | off | `run_together --skip-umap-png` |
 | `--include-feature-list`, `--exclude-feature-list`, `--include-feature-regex`, `--exclude-feature-regex` | See [Feature filters](#feature-filters) | none | see the table under [Feature filters](#feature-filters) |
 
 ### Decoding / DE

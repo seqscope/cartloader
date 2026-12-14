@@ -65,6 +65,7 @@ def parse_arguments(_args):
     # train
     aux_params.add_argument('--train-epoch', type=int, default=2, help='Training epochs for LDA when no --pretrained-model is given (default: 2)')
     #aux_params.add_argument('--skip-umap', action='store_true', default=False, help='Skip creating umap')
+    aux_params.add_argument('--skip-umap-png', action='store_true', default=False, help='Build the UMAP tables (<prefix>.umap.leiden.tsv.gz) but draw no UMAP figure (<prefix>.umap.png), shared or per sample. The manifests then name no UMAP figure, so packaging lists and copies none')
     aux_params.add_argument('--decode-scale', type=int, default=1, help='Decode scale (default: 1)')
     aux_params.add_argument('--seed', type=int, default=1, help='Random seed for random number generation (default: 1)')
     aux_params.add_argument('--single-molecule', action='store_true', default=False, help='Turn on single-molecule mode for pixel decode')
@@ -765,16 +766,22 @@ def run_ficture2_multi_cells(_args):
         cmds.append(f"touch {umap_prefix}.umap.begin")
         create_umap_rscript=f"{repo_dir}/cartloader/r/create_umap.r"
         draw_manifold_rscript=f"{repo_dir}/cartloader/r/draw_manifold_clust.r"
+        def umap_out(prefix):
+            # the draw_manifold_clust.r figure argument; without it only --out-tsv is written
+            return "" if args.skip_umap_png else f" --out '{prefix}.umap.png'"
+        def umap_done_cmd(prefix, flag):
+            checks = [f"[ -f '{prefix}.umap.leiden.tsv.gz' ]"] + ([] if args.skip_umap_png else [f"[ -f '{prefix}.umap.png' ]"])
+            return " && ".join(checks + [f"touch '{flag}'"])
         def cmds_supplied_umap(clust_tsv, out_prefix, sample_id=None):
             # A supplied embedding is joined to the clusters directly into the final
             # <prefix>.umap.leiden.tsv.gz (cells with a cluster only), so the R script is
             # left with drawing the PNG from that one table.
             joined = f"{out_prefix}.umap.leiden.tsv.gz"
-            return [
+            return ([
                 f"{args.python} -c \"from cartloader.utils.ficture2_helper import join_umap_clusters; "
                 f"join_umap_clusters('{args.umap_tsv}', '{clust_tsv}', '{joined}', {sample_id!r})\"",
                 f"{args.R} '{draw_manifold_rscript}' --tsv-manifold '{joined}' --tsv-clust '{joined}' --tsv-colname-x UMAP1 --tsv-colname-y UMAP2 --out '{out_prefix}.umap.png' --tsv-colname-clust topK",
-            ]
+            ])[:1 if args.skip_umap_png else None]
         if args.umap_tsv is not None:
             cmds.extend(cmds_supplied_umap(f"{leiden_prefix}.tsv.gz", umap_prefix))
             umap_multi_deps = [f"{leiden_prefix}.done", args.umap_tsv]
@@ -783,10 +790,10 @@ def run_ficture2_multi_cells(_args):
             cmds.append(cmd)
 
             ## draw UMAP manifolds
-            cmd = f"{args.R} '{draw_manifold_rscript}' --tsv-manifold '{umap_prefix}.umap.tsv.gz' --tsv-clust '{leiden_prefix}.tsv.gz' --tsv-colname-x UMAP1 --tsv-colname-y UMAP2 --out '{umap_prefix}.umap.png' --out-tsv '{umap_prefix}.umap.leiden.tsv.gz' --tsv-colname-ids sample_id cell_id --tsv-colname-clust topK{drop_flag}"
+            cmd = f"{args.R} '{draw_manifold_rscript}' --tsv-manifold '{umap_prefix}.umap.tsv.gz' --tsv-clust '{leiden_prefix}.tsv.gz' --tsv-colname-x UMAP1 --tsv-colname-y UMAP2{umap_out(umap_prefix)} --out-tsv '{umap_prefix}.umap.leiden.tsv.gz' --tsv-colname-ids sample_id cell_id --tsv-colname-clust topK{drop_flag}"
             cmds.append(cmd)
             umap_multi_deps = [f"{lda_prefix}.done", f"{leiden_prefix}.done"]
-        cmds.append(f"[ -f '{umap_prefix}.umap.leiden.tsv.gz' ] && [ -f '{umap_prefix}.umap.png' ] && touch '{umap_prefix}.umap.multi.done'" )
+        cmds.append(umap_done_cmd(umap_prefix, f"{umap_prefix}.umap.multi.done"))
         mm.add_target(f"{umap_prefix}.umap.multi.done", umap_multi_deps, cmds)
 
         deps = [f"{umap_prefix}.umap.multi.done"]
@@ -809,10 +816,10 @@ def run_ficture2_multi_cells(_args):
                 cmds.append(cmd)
 
                 draw_manifold_rscript=f"{repo_dir}/cartloader/r/draw_manifold_clust.r"
-                cmd = f"{args.R} '{draw_manifold_rscript}' --tsv-manifold '{sample_umap_prefix}.umap.tsv.gz' --tsv-clust '{sample_leiden_prefix}.tsv.gz' --tsv-colname-x UMAP1 --tsv-colname-y UMAP2 --out '{sample_umap_prefix}.umap.png' --out-tsv '{sample_umap_prefix}.umap.leiden.tsv.gz' --tsv-colname-clust topK{sample_drop_flag(sample_id)}"
+                cmd = f"{args.R} '{draw_manifold_rscript}' --tsv-manifold '{sample_umap_prefix}.umap.tsv.gz' --tsv-clust '{sample_leiden_prefix}.tsv.gz' --tsv-colname-x UMAP1 --tsv-colname-y UMAP2{umap_out(sample_umap_prefix)} --out-tsv '{sample_umap_prefix}.umap.leiden.tsv.gz' --tsv-colname-clust topK{sample_drop_flag(sample_id)}"
                 cmds.append(cmd)
                 sample_umap_deps = [f"{sample_lda_prefix}.done", f"{leiden_prefix}.done", f"{umap_prefix}.umap.multi.done"]
-            cmds.append(f"[ -f '{sample_umap_prefix}.umap.leiden.tsv.gz' ] && [ -f '{sample_umap_prefix}.umap.png' ] && touch '{sample_umap_prefix}.umap.done'" )
+            cmds.append(umap_done_cmd(sample_umap_prefix, f"{sample_umap_prefix}.umap.done"))
             mm.add_target(f"{sample_umap_prefix}.umap.done", sample_umap_deps, cmds)
             deps.append(f"{sample_umap_prefix}.umap.done")
         ## final target
@@ -1143,15 +1150,13 @@ def run_ficture2_multi_cells(_args):
             }
         
         if args.umap:
-            out_manifolds["shared"]["umap"] = {
-                "tsv": f"{shared_prefix}.umap.leiden.tsv.gz",
-                "png": f"{shared_prefix}.umap.png"
-            }
+            out_manifolds["shared"]["umap"] = {"tsv": f"{shared_prefix}.umap.leiden.tsv.gz"}
+            if not args.skip_umap_png:
+                out_manifolds["shared"]["umap"]["png"] = f"{shared_prefix}.umap.png"
             if not (args.umap_tsv is not None and sample in no_umap_samples):
-                out_manifolds["sample"]["umap"] = {
-                    "tsv": f"{sample_prefix}.umap.leiden.tsv.gz",
-                    "png": f"{sample_prefix}.umap.png"
-                }
+                out_manifolds["sample"]["umap"] = {"tsv": f"{sample_prefix}.umap.leiden.tsv.gz"}
+                if not args.skip_umap_png:
+                    out_manifolds["sample"]["umap"]["png"] = f"{sample_prefix}.umap.png"
 
         out_cell_params = { 
             "model_type": "lda",
@@ -1241,7 +1246,9 @@ def run_ficture2_multi_cells(_args):
     if args.tsne:
         shared_manifolds["tsne"] = {"tsv": f"{sp}.tsne.leiden.tsv.gz", "png": f"{sp}.tsne.png"}
     if args.umap:
-        shared_manifolds["umap"] = {"tsv": f"{sp}.umap.leiden.tsv.gz", "png": f"{sp}.umap.png"}
+        shared_manifolds["umap"] = {"tsv": f"{sp}.umap.leiden.tsv.gz"}
+        if not args.skip_umap_png:
+            shared_manifolds["umap"]["png"] = f"{sp}.umap.png"
     if shared_manifolds:
         shared["manifolds"] = shared_manifolds
 

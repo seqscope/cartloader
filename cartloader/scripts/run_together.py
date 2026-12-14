@@ -1167,6 +1167,8 @@ def build_config(args):
     # Unlike n_jobs/threads, an explicit --max-ram-gb wins over resources.max_ram_gb.
     if args.max_ram_gb is not None:
         prof["resources"]["max_ram_gb"] = args.max_ram_gb
+    # --skip-umap-png: no UMAP figure is drawn by the analyses or packaged (run-wide)
+    prof["_skip_umap_png"] = bool(getattr(args, "skip_umap_png", False))
 
     # Samples: --in-dir / explicit per-file flags (one), --samples sheet (many),
     # or JSON 'samples'. The single-sample CLI accepts either a directory (--in-dir,
@@ -2191,6 +2193,8 @@ def cmd_ficture_analysis(a, in_list, fic_dir, cfg):
              f"--n-jobs {res['n_jobs']}", "--gzip pigz"]
     if res.get("max_ram_gb") is not None:
         parts.append(f"--max-ram-gb {res['max_ram_gb']}")
+    if cfg.get("_skip_umap_png"):
+        parts.append("--skip-umap-png")
     if a.get("mode") == "prepare":
         # Tiling only: no model is trained or projected, and the manifest it writes
         # carries just the tiled transcript for packaging (--no-ficture).
@@ -2236,6 +2240,8 @@ def cmd_cells(ca, list_files, fic_dir, model_path, cfg, fit_width=None, meta=Non
         parts.append(f"--decode-fit-width {fit_width}")
     if res.get("max_ram_gb") is not None:
         parts.append(f"--max-ram-gb {res['max_ram_gb']}")
+    if cfg.get("_skip_umap_png"):
+        parts.append("--skip-umap-png")
     xy_cfg = cfg.get("roles", {}).get("xy", {})
     for role, path in list_files.items():
         parts.append(f"{ROLE_LIST_FLAG[role]} {path}")
@@ -2311,6 +2317,8 @@ def cmd_cartload(fic_sample_dir, cart_dir, sid, cfg, cell_params, cell_fit=False
     parts.extend(point_tile_limit_flags(cart))
     if cell_fit:   # --cell-fit: package the fit named by the cell manifests
         parts.append("--cell-fit")
+    if cfg.get("_skip_umap_png"):
+        parts.append("--skip-umap-png")
     return " ".join(parts)
 
 
@@ -2368,6 +2376,8 @@ def cmd_cartload_multi(fic_dir, cart_root, multi_id, cfg, cell_fit=False):
     parts.extend(point_tile_limit_flags(cart))
     if cell_fit:   # --cell-fit: package the fit named by the cell manifests
         parts.append("--cell-fit")
+    if cfg.get("_skip_umap_png"):
+        parts.append("--skip-umap-png")
     return " ".join(parts)
 
 
@@ -4369,6 +4379,15 @@ def parse_arguments(_args):
                         "punkst (FICTURE2) instead of pmpoint/tippecanoe (cartload.pmtiles = "
                         "\"ficture2\")")
 
+    r.add_argument("--skip-umap-png", action="store_true",
+                   help="Draw and package no UMAP figure: neither <model>.umap.png nor the "
+                        "per-factor grid <model>.umap.single.prob.png of the pixel factor "
+                        "models, nor <id>.umap.png of the cell analyses, shared or per sample. "
+                        "The UMAP tables and the interactive UMAP layers (-umap.pmtiles) are "
+                        "still built, and the catalogs list no UMAP figure. The grid is slow "
+                        "and large with many factors and many hexagons. Steps that are already "
+                        "finished are not redone: figures drawn and packaged by an earlier "
+                        "run stay as they are")
     r.add_argument("--cell-fit", action="store_true",
                    help="Also fit every cell against the cluster pseudobulk of each cell analysis "
                         "(run_ficture2_multi_cells --cell-fit): new <id>.cellfit.* tables in the "

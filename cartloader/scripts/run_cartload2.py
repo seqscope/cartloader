@@ -71,6 +71,7 @@ def parse_arguments(_args):
     aux_params.add_argument('--umap-min-zoom', type=int, default=0, help='Minimum zoom for generated UMAP PMTiles (default: 0)')
     aux_params.add_argument('--umap-max-zoom', type=int, default=18, help='Maximum zoom for generated UMAP PMTiles (default: 18)')
     aux_params.add_argument('--skip-umap', action='store_true', default=False, help='Skip UMAP PMTiles and copied UMAP assets even when UMAP inputs are present')
+    aux_params.add_argument('--skip-umap-png', action='store_true', default=False, help='Package the UMAP PMTiles and tables but no UMAP figure (.umap.png, .umap.single.prob.png), even when the analysis made them; the catalog then lists none. A figure the analysis did not make (its own --skip-umap-png) is left out either way')
     aux_params.add_argument('--reuse-shared-umap-dir', type=str, default=None, help='Directory holding pre-built shared UMAP PMTiles named <factor>-umap.pmtiles (e.g. the run_cartload2_multi output root). When set, each factor\'s shared UMAP PMTiles is copied from here instead of re-running tippecanoe per sample (the shared UMAP is identical across samples)')
     # ?
     aux_params.add_argument('--skip-raster', action='store_true', default=False, help='Skip raster image generation (no GDAL/go-pmtiles required)')
@@ -149,15 +150,20 @@ def process_umap(umap, mm, args, out_prefix, model_id, fic_jsonf, reuse_pmtiles=
     if not umap:
         return None
 
+    # The table is required; the figures are optional (an analysis run with
+    # --skip-umap-png names none) and left out with --skip-umap-png here.
     umap_tsv = umap.get("tsv", None)
-    umap_png = umap.get("png", None)
-    umap_idv_png = umap.get("ind_png", None)
+    umap_png = None if args.skip_umap_png else umap.get("png", None)
+    umap_idv_png = None if args.skip_umap_png else umap.get("ind_png", None)
+    assert umap_tsv is not None, f"UMAP entry without a table for model {model_id} in FICTURE params {fic_jsonf} (provided by --fic-dir and --in-fic-params)"
     for f in (umap_tsv, umap_png, umap_idv_png):
+        if f is None:
+            continue
         assert f is not None, f"UMAP entry incomplete for model {model_id} in FICTURE params {fic_jsonf} (provided by --fic-dir and --in-fic-params)"
         assert os.path.exists(f), f"UMAP file not found: {f} for model {model_id} in FICTURE params {fic_jsonf} (provided by --fic-dir and --in-fic-params)"
 
     cmds = cmd_separator([], f"Converting UMAP for {model_id} into PMTiles and copying relevant files..")
-    prerequisites = [umap_tsv, umap_png, umap_idv_png]
+    prerequisites = [f for f in (umap_tsv, umap_png, umap_idv_png) if f is not None]
     outfiles=[]
 
     umap_tsv_out = f"{out_prefix}-umap.tsv.gz"
@@ -167,11 +173,13 @@ def process_umap(umap, mm, args, out_prefix, model_id, fic_jsonf, reuse_pmtiles=
         cmds.append(f"{args.gzip} -c '{umap_tsv}' > '{umap_tsv_out}'")
     outfiles.append(umap_tsv_out)
 
-    cmds.append(f"cp {umap_png} {out_prefix}.umap.png")
-    outfiles.append(f"{out_prefix}.umap.png")
+    if umap_png is not None:
+        cmds.append(f"cp {umap_png} {out_prefix}.umap.png")
+        outfiles.append(f"{out_prefix}.umap.png")
 
-    cmds.append(f"cp {umap_idv_png} {out_prefix}.umap.single.prob.png")
-    outfiles.append(f"{out_prefix}.umap.single.prob.png")
+    if umap_idv_png is not None:
+        cmds.append(f"cp {umap_idv_png} {out_prefix}.umap.single.prob.png")
+        outfiles.append(f"{out_prefix}.umap.single.prob.png")
 
     umap_ndjson = f"{out_prefix}-umap.ndjson"
     umap_pmtiles = f"{out_prefix}-umap.pmtiles"
@@ -293,7 +301,7 @@ def run_cartload2(_args):
                            f"--in-fic-params); packaging without any factor layers")
 
         # create the output assets json
-        out_fic_assets = ficture2_params_to_factor_assets(in_fic_params, args.skip_raster, in_cell_params)
+        out_fic_assets = ficture2_params_to_factor_assets(in_fic_params, args.skip_raster, in_cell_params, skip_umap_png=args.skip_umap_png)
 
         train_targets = []
 
@@ -339,9 +347,9 @@ def run_cartload2(_args):
                 if "umap" in sample_manifold:
                     cmds = cmd_separator([], f"Converting sample UMAP for {model_id} into PMTiles and copying relevant files..")
                     umap_tsv = sample_manifold["umap"]["tsv"]
-                    umap_png = sample_manifold["umap"]["png"]
+                    umap_png = None if args.skip_umap_png else sample_manifold["umap"].get("png")
 
-                    prerequisites = [umap_tsv, umap_png]
+                    prerequisites = [umap_tsv] + ([umap_png] if umap_png else [])
                     outfiles=[]
 
                     convert_cmd = " ".join([
@@ -376,9 +384,10 @@ def run_cartload2(_args):
                     outfiles.append(sample_umap_pmtiles)
 
                     cmds.append(f"cp {umap_tsv} {out_prefix}-umap.tsv.gz")
-                    cmds.append(f"cp {umap_png} {out_prefix}.umap.png")
                     outfiles.append(f"{out_prefix}-umap.tsv.gz")
-                    outfiles.append(f"{out_prefix}.umap.png")
+                    if umap_png:
+                        cmds.append(f"cp {umap_png} {out_prefix}.umap.png")
+                        outfiles.append(f"{out_prefix}.umap.png")
 
                     touch_flag_cmd=valid_and_touch_cmd(outfiles, f"{out_prefix}-umap.done") # this only touch the flag file when all output files exist
                     cmds.append(touch_flag_cmd)
@@ -390,9 +399,9 @@ def run_cartload2(_args):
                     if "umap" in shared_manifold:
                         cmds = cmd_separator([], f"Converting shared UMAP for {model_id} into PMTiles and copying relevant files..")
                         umap_tsv = shared_manifold["umap"]["tsv"]
-                        umap_png = shared_manifold["umap"]["png"]
+                        umap_png = None if args.skip_umap_png else shared_manifold["umap"].get("png")
 
-                        prerequisites = [umap_tsv, umap_png]
+                        prerequisites = [umap_tsv] + ([umap_png] if umap_png else [])
                         outfiles=[]
 
                         if args.reuse_shared_umap_dir:
@@ -434,9 +443,10 @@ def run_cartload2(_args):
                         outfiles.append(shared_umap_pmtiles)
 
                         cmds.append(f"cp {umap_tsv} {out_prefix}-shared-umap.tsv.gz")
-                        cmds.append(f"cp {umap_png} {out_prefix}-shared.umap.png")
                         outfiles.append(f"{out_prefix}-shared-umap.tsv.gz")
-                        outfiles.append(f"{out_prefix}-shared.umap.png")
+                        if umap_png:
+                            cmds.append(f"cp {umap_png} {out_prefix}-shared.umap.png")
+                            outfiles.append(f"{out_prefix}-shared.umap.png")
 
                         touch_flag_cmd=valid_and_touch_cmd(outfiles, f"{out_prefix}-shared-umap.done") # this only touch the flag file when all output files exist
                         cmds.append(touch_flag_cmd)

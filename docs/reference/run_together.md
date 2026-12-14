@@ -273,6 +273,7 @@ Grouped as in `cartloader run_together --help`. A CLI flag wins over the same se
 | `--skip` | none | Comma-separated stages to skip (same names). |
 | `--skip-image-errors` | off | Tolerate an unreadable or corrupt OME-TIFF in a single-channel image import: it is skipped with a warning and left out of the catalog instead of failing the run. Re-run with this flag to resume past a corrupt image. See [Image Modalities](./run_together_images.md). |
 | `--cell-fit` | off | Also fit every cell against the cluster pseudobulk of each cell analysis, and store the fitted cluster (`maxK`), its weight (`maxP`) and the per-cluster weights in the cell PMTiles; `topK` stays the assigned cluster. See [Cell fit](#cell-fit-cell-fit). |
+| `--skip-umap-png` | off | Draw and package no UMAP figure: neither `.umap.png` nor the per-factor grid `.umap.single.prob.png` of the pixel factor models, nor the `.umap.png` of the cell analyses, shared or per sample. The UMAP tables and the interactive UMAP layers (`-umap.pmtiles`) are still built, and the catalogs list no `png` or `ind_png` under `umap`. Useful for runs with many factors and many hexagons, where the grid is slow and very large. |
 | `--allow-unknown-config-keys` | off | Ignore, instead of rejecting, unrecognized keys in `--config` (top-level keys, sample keys, closed-schema blocks, and sample roles the platform cannot consume). See [Specifying Inputs → Validation](./run_together_inputs.md#validation-of-config-keys). |
 
 !!! note "Resources: the config wins"

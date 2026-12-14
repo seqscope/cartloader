@@ -67,6 +67,7 @@ def parse_arguments(_args):
     #aux_params.add_argument('--min-ct-per-unit-fit', type=int, default=50, help='Minimum count per hexagon unit during model fitting (default: 20)')
     #aux_params.add_argument('--fit-plot-um-per-pixel', type=float, default=1, help='Image resolution for fit coarse plot (default: 1)')  # in Scopeflow, this is set to 2
     aux_params.add_argument('--skip-umap', action='store_true', default=False, help='Skip creating umap')
+    aux_params.add_argument('--skip-umap-png', action='store_true', default=False, help='Build the UMAP tables but draw no UMAP figure: neither <model>.umap.png nor the per-factor grid <model>.umap.single.prob.png, shared or per sample. The manifests then name no figure, so packaging lists and copies none. The grid in particular is slow and large with many factors and many hexagons')
     aux_params.add_argument('--decode-scale', type=int, default=1, help='Decode scale parameter for plotting')
     aux_params.add_argument('--single-molecule', action='store_true', default=False, help='Turn on single-molecule mode for pixel decode')
     aux_params.add_argument('--decode-pixel-res', type=float, default=0.5, help='Decode resolution (default: 0.5)')
@@ -627,7 +628,9 @@ def add_sample_json_target(mm, args, sample, sample_transcript, n_samples, sampl
             sample_umap_png = f"{sample_prefix}.umap.png"
             sample_umap_single_prob_png = f"{sample_prefix}.umap.single.prob.png"
 
-            prerequisities.extend([umap_tsv, umap_png, umap_single_prob_png, sample_umap_tsv, sample_umap_png, sample_umap_single_prob_png])
+            if args.skip_umap_png:   # tables only; an empty field tells write_json there is no figure
+                umap_png = umap_single_prob_png = sample_umap_png = sample_umap_single_prob_png = ""
+            prerequisities.extend(f for f in [umap_tsv, umap_png, umap_single_prob_png, sample_umap_tsv, sample_umap_png, sample_umap_single_prob_png] if f)
             summary_aux_args_umap.append(f"lda,{model_id},{umap_tsv},{umap_png},{umap_single_prob_png},{sample_umap_tsv},{sample_umap_png},{sample_umap_single_prob_png}")
 
     if len(summary_aux_args_models) > 1:
@@ -738,11 +741,10 @@ def write_multi_params_json(args, in_samples):
             "info_path": f"{model_id}.factor.info.tsv",
         }
         if not args.skip_umap:
-            entry["umap"] = {
-                "tsv": f"{model_id}.umap.tsv.gz",
-                "png": f"{model_id}.umap.png",
-                "ind_png": f"{model_id}.umap.single.prob.png",
-            }
+            entry["umap"] = {"tsv": f"{model_id}.umap.tsv.gz"}
+            if not args.skip_umap_png:
+                entry["umap"]["png"] = f"{model_id}.umap.png"
+                entry["umap"]["ind_png"] = f"{model_id}.umap.single.prob.png"
         if model_id in index:
             shared_train[index[model_id]] = entry
         else:
@@ -887,7 +889,8 @@ def run_ficture2_multi(_args):
                 color_map=color_map,
                 out_prefix=model_prefix,
                 subtitle=f"{model_id} - shared",
-                threads=args.threads
+                threads=args.threads,
+                skip_png=args.skip_umap_png
             )
 
         # 3) Sample-specific LDA projection
@@ -913,7 +916,8 @@ def run_ficture2_multi(_args):
                                 color_map=color_map,
                                 out_prefix=sample_lda_prefix,
                                 subtitle=f"{model_id} - sample specific ({sample})",
-                                threads=args.threads)
+                                threads=args.threads,
+                                skip_png=args.skip_umap_png)
         cmds = cmd_separator([], f"Finishing LDA projection for each sample for model {model_id}...")
         cmds.append(f"touch '{model_prefix}_each.done'")
         mm.add_target(f"{model_prefix}_each.done", lda_each_targets, cmds)

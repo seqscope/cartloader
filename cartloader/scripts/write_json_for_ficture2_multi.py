@@ -201,17 +201,11 @@ def write_json_for_ficture2_multi(_args):
             model_entry = model_dict.get((model_type, model_id))
             assert model_entry is not None, f"No matching model for UMAP entry: {umap}"
 
+            # An empty figure field (run_ficture2_multi --skip-umap-png) means the figure
+            # is not made: the key is left out, and dropped from an entry being updated.
             umap_entry = {
-                "shared":{
-                    "tsv": umap_tsv,
-                    "png": umap_png,
-                    "ind_png": umap_single_factor_png
-                },
-                "sample":{
-                    "tsv": sample_umap_tsv,
-                    "png": sample_umap_png,
-                    "ind_png": sample_umap_single_factor_png
-                }
+                "shared":{k: v for k, v in (("tsv", umap_tsv), ("png", umap_png), ("ind_png", umap_single_factor_png)) if v},
+                "sample":{k: v for k, v in (("tsv", sample_umap_tsv), ("png", sample_umap_png), ("ind_png", sample_umap_single_factor_png)) if v}
             }
 
             if "umap" not in model_entry:
@@ -219,9 +213,12 @@ def write_json_for_ficture2_multi(_args):
             else:
                 existing_umap = model_entry["umap"]
                 for key in ["shared", "sample"]:
-                    existing_sub_umap = existing_umap.get(key, {})
+                    existing_sub_umap = existing_umap.setdefault(key, {})
                     new_sub_umap = umap_entry[key]
                     for field in ["tsv", "png", "ind_png"]:
+                        if field not in new_sub_umap:
+                            existing_sub_umap.pop(field, None)
+                            continue
                         reconcile_field(existing_sub_umap, field, new_sub_umap[field], type="override", msg_id=f"model ({model_type}, {model_id}) - UMAP - {key} {field}")
 
     json_data = {

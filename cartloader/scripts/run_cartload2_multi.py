@@ -19,7 +19,7 @@ aux_args = {
         "umap_colname_factor", "umap_colname_x", "umap_colname_y", "umap_min_zoom", "umap_max_zoom",
         "sge_scale", "pmtiles_pmpoint", "pmtiles_tippecanoe", "tile_format", "tile_format_pmpoint", "pmtiles_ficture2",
         "bin_pmtiles_from_joined",
-        "skip_umap", "skip_raster",
+        "skip_umap", "skip_umap_png", "skip_raster",
         "keep_intermediate_files",
         "cell_fit",
     ],
@@ -79,6 +79,7 @@ def parse_arguments(_args):
     aux_params.add_argument('--umap-min-zoom', type=int, help='Minimum zoom for UMAP PMTiles')
     aux_params.add_argument('--umap-max-zoom', type=int, help='Maximum zoom for UMAP PMTiles')
     aux_params.add_argument('--skip-umap', action='store_true', default=False, help='Skip UMAP PMTiles')
+    aux_params.add_argument('--skip-umap-png', action='store_true', default=False, help='Package no UMAP figure (.umap.png, .umap.single.prob.png), shared or per sample, even when the analysis made them (forwarded to run_cartload2)')
     aux_params.add_argument('--skip-raster', action='store_true', default=False, help='Skip raster image generation')
     aux_params.add_argument('--tmp-dir', type=str, help='Temporary directory')
     aux_params.add_argument('--keep-intermediate-files', action='store_true', default=False, help='Keep intermediate files')
@@ -117,6 +118,15 @@ def build_multi_catalog(mm, args, manifest, cells_manifests, samples, multi_id):
         return (f'python3 -c "from cartloader.utils.cartload_helper import copy_rgb_tsv; '
                 f"copy_rgb_tsv('{s}', '{d}', restart=True)\"")
 
+    def umap_png_of(u):
+        # the figure of a manifest UMAP entry, or None when it was not made or is skipped here
+        return None if args.skip_umap_png else u.get("png")
+    def umap_entry(u, oid):
+        e = {"pmtiles": f"{oid}-umap.pmtiles", "tsv": f"{oid}-umap.tsv.gz"}
+        if umap_png_of(u):
+            e["png"] = f"{oid}-umap.png"
+        return e
+
     def umap_cmds(src_tsv_rel, src_png_rel, oid):
         tip = args.tippecanoe or f"{repo_dir}/submodules/tippecanoe/tippecanoe"
         ndjson = os.path.join(args.tmp_dir, f"{oid}-umap.ndjson")
@@ -124,7 +134,7 @@ def build_multi_catalog(mm, args, manifest, cells_manifests, samples, multi_id):
         out_pmt = os.path.join(root, f"{oid}-umap.pmtiles")
         return [
             cp(src_tsv_rel, f"{oid}-umap.tsv.gz"),
-            cp(src_png_rel, f"{oid}-umap.png"),
+        ] + ([cp(src_png_rel, f"{oid}-umap.png")] if src_png_rel else []) + [
             render_umap_cmd(out_tsv, ndjson,
                             args.umap_colname_factor or "topK",
                             args.umap_colname_x or "UMAP1",
@@ -150,9 +160,8 @@ def build_multi_catalog(mm, args, manifest, cells_manifests, samples, multi_id):
                  "de": f"{oid}-de.tsv", "info": f"{oid}-info.tsv"}
         u = tp.get("umap")
         if u:
-            cmds += umap_cmds(u["tsv"], u["png"], oid)
-            entry["umap"] = {"pmtiles": f"{oid}-umap.pmtiles", "png": f"{oid}-umap.png",
-                             "tsv": f"{oid}-umap.tsv.gz"}
+            cmds += umap_cmds(u["tsv"], umap_png_of(u), oid)
+            entry["umap"] = umap_entry(u, oid)
         flag = os.path.join(root, f"{oid}.shared.done")
         cmds.append(f"touch {flag}")
         mm.add_target(flag, [os.path.join(fic, tp["model_path"])], cmds)
@@ -179,9 +188,8 @@ def build_multi_catalog(mm, args, manifest, cells_manifests, samples, multi_id):
             cmds.append(cp(csh["shared_cluster_info"], f"{oid}-info.tsv")); entry["info"] = f"{oid}-info.tsv"
         um = csh.get("manifolds", {}).get("umap")
         if um:
-            cmds += umap_cmds(um["tsv"], um["png"], oid)
-            entry["umap"] = {"pmtiles": f"{oid}-umap.pmtiles", "png": f"{oid}-umap.png",
-                             "tsv": f"{oid}-umap.tsv.gz"}
+            cmds += umap_cmds(um["tsv"], umap_png_of(um), oid)
+            entry["umap"] = umap_entry(um, oid)
         if "shared_cluster_model_heatmap_pdf" in csh:
             cmds.append(cp(csh["shared_cluster_model_heatmap_pdf"], f"{oid}-heatmap.pdf"))
             cmds.append(cp(csh["shared_cluster_model_heatmap_tsv"], f"{oid}-heatmap.tsv"))

@@ -26,8 +26,8 @@ parser$add_argument("--tsv-colname-x",       type = "character",   default = "UM
                     help = "Column name for manifold X coordinate (default: UMAP1)")
 parser$add_argument("--tsv-colname-y",       type = "character",   default = "UMAP2",
                     help = "Column name for manifold Y coordinate (default: UMAP2)")
-parser$add_argument("--out",             type = "character",   required = TRUE,
-                    help = "Output file name")
+parser$add_argument("--out",             type = "character",   default = NULL,
+                    help = "Output figure file name. Omit it to write only --out-tsv and draw nothing")
 parser$add_argument("--out-tsv",             type = "character", 
                     help = "Output joined TSV file name")
 parser$add_argument("--drop-missing",       action = "store_true", default = FALSE,
@@ -65,6 +65,10 @@ plotgrp$add_argument("--legend-nrow",  type = "integer", default = NULL,
 
 args <- parser$parse_args()
 
+if (is.null(args$out) && is.null(args$out_tsv)) {
+  stop("Nothing to write: give --out, --out-tsv or both")
+}
+
 if (!file.exists(args$tsv_manifold)) {
   stop("Input file not found: ", args$tsv_manifold)
 }
@@ -75,16 +79,16 @@ if (!file.exists(args$tsv_clust)) {
 
 log_message("Rendering UMAP plot")
 log_message(sprintf("Reading Input: %s", args$tsv_manifold))
-## With --drop-missing the cluster file may cover only part of the cells, so the type
-## fread infers for an id column can differ between the two files (and numeric-looking
-## ids would lose leading zeros); the id columns are then read as text.
+## The id columns are always read as text. Left to fread, the type of an id column is
+## inferred per file and can differ between the two: long numeric ids (19-digit MERFISH
+## cell ids) become integer64 in one file and double in a cluster file that is empty or
+## covers only part of the cells, and dplyr refuses to join the two. Text also keeps
+## leading zeros and writes the ids back exactly as they were read.
 read_tsv <- function(path) {
-  if (isTRUE(args$drop_missing)) {
-    hdrs <- sub("^#", "", names(fread(path, sep = "\t", header = TRUE, nrows = 0)))
-    id_idx <- which(hdrs %in% args$tsv_colname_ids)
-    if (length(id_idx) > 0) {
-      return(fread(path, sep = "\t", header = TRUE, colClasses = list(character = id_idx)))
-    }
+  hdrs <- sub("^#", "", names(fread(path, sep = "\t", header = TRUE, nrows = 0)))
+  id_idx <- which(hdrs %in% args$tsv_colname_ids)
+  if (length(id_idx) > 0) {
+    return(fread(path, sep = "\t", header = TRUE, colClasses = list(character = id_idx)))
   }
   fread(path, sep = "\t", header = TRUE)
 }
@@ -102,13 +106,6 @@ if ( args$tsv_manifold == args$tsv_clust ) {
   ## remove the leading '#' in the first column name if exists
   setnames(df_clust, 1, sub("^#", "", names(df_clust)[1]))
 
-  ## A cluster file without any row (a sample none of whose cells has a cluster) gives
-  ## fread nothing to infer the id types from: take them from the manifold's.
-  if (nrow(df_clust) == 0) {
-    for (id_col in intersect(args$tsv_colname_ids, intersect(names(df_clust), names(df_manifold)))) {
-      storage.mode(df_clust[[id_col]]) <- storage.mode(df_manifold[[id_col]])
-    }
-  }
   log_message("Joining two input files")
   plot_dt <- left_join(df_manifold, df_clust, by = args$tsv_colname_ids)
 }
@@ -126,6 +123,11 @@ if (isTRUE(args$drop_missing) && args$tsv_colname_clust %in% names(plot_dt)) {
 if (!is.null(args$out_tsv)) {
   log_message(sprintf("Writing joined TSV to: %s", args$out_tsv))
   fwrite(plot_dt, file = args$out_tsv, sep = "\t", quote = FALSE, na = "NA", row.names = FALSE, col.names = TRUE, compress = "auto")
+}
+
+if (is.null(args$out)) {
+  log_message("No --out: the figure is skipped")
+  quit(save = "no", status = 0)
 }
 
 required_cols <- c(args$tsv_colname_x, args$tsv_colname_y, args$tsv_colname_clust)

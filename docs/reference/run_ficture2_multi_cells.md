@@ -213,6 +213,7 @@ The "From `run_together`" column says how each option is set in a `run_together`
 | `--all` | `--sptsv`, `--lda`, `--leiden`, `--umap`, `--pseudobulk`, `--heatmap`, `--decode` | fixed |
 | `--sptsv`, `--lda`, `--leiden`, `--umap`, `--pseudobulk`, `--heatmap`, `--decode` | Single steps, see [Actions](#actions) | covered by `--all` |
 | `--tsne` | Also compute t-SNE manifolds | `extra_flags` |
+| `--skip-umap-png` | Build the UMAP tables (`.umap.leiden.tsv.gz`) but draw no `.umap.png`, shared or per sample; the manifests then name no UMAP figure | `--skip-umap-png` |
 | `--cell-fit` | Fit each cell against the cluster pseudobulk, see [Cell fit](#cell-fit) | `--cell-fit` |
 
 ### Input/Output

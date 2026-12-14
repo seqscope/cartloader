@@ -110,6 +110,8 @@ Add `--dry-run` to write the Makefile and print the commands without executing t
 
     Environment: `--gzip`, `--pmtiles`, `--gdal_translate`, `--gdaladdo`, `--tippecanoe`, `--spatula`, `--pmpoint`, `--ficture2`.
 
+    `--skip-umap-png` is forwarded too and also applies to the shared files at the root: no UMAP figure is copied or listed in `multi-catalog.yaml`.
+
     `--skip-umap` affects the per-sample packaging only; the shared UMAP at the root is still built when the manifest provides one.
 
     Not forwarded: `--tmp-dir` sets the temporary directory for the root-level shared UMAP only (default: `<out-dir>/tmp`); each sample uses `<sample_dir>/tmp`. Options such as `--max-polygon-tile-bytes` or `--hex-thres-prob` are not exposed here.
