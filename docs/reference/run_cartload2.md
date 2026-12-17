@@ -78,6 +78,7 @@ Writes `ficture_assets.json` and `catalog.yaml`. An existing `catalog.yaml` in `
 | `--tile-format` | `MVT` (not passed) | `--tile-format`; config `cartload.tile_format` |
 | `--bin-pmtiles-from-joined` | off | `--bin-pmtiles-from-joined`; config `cartload.bin_pmtiles_from_joined` |
 | `--max-point-tile-bytes`, `--max-point-feature-counts` | stage defaults | the same `run_together` flags; config `cartload.max_point_tile_bytes`, `cartload.max_point_feature_counts` |
+| `--point-max-zoom` | stage default (`18`) | `--point-max-zoom`; config `cartload.point_max_zoom` (ficture2 backend only) |
 | `--sge-scale` | `1`; `2` on Visium HD (profile) | config `cartload.sge_scale` |
 | `--cell-fit` | off | `run_together --cell-fit` |
 | `--max-ram-gb` | passed only when set | `--max-ram-gb`; config `resources.max_ram_gb` |
@@ -165,7 +166,7 @@ The SGE is read from `--fic-dir`.
     * `--tile-format` (str): Tile format of the molecule PMTiles, `MVT` or `MLT`, with `--pmtiles-pmpoint` or `--pmtiles-ficture2` (default: `MVT`). tippecanoe writes MVT only. `--tile-format-pmpoint` is a deprecated alias. *(run_together: `--tile-format`, config `cartload.tile_format`)*
     * `--pmpoint-compression-scale` (float): Extra pmpoint compression scale (default: `10.0`).
     * `--pmtiles-ficture2` (flag): Build the molecule layers with punkst alone (`tile-op` for the full-zoom archives, `build-pyramid` for the lower zooms) instead of `run_tsv2pmtiles`, and the hexagon and cell-boundary layers with `punkst poly2pmtiles` / `poly2pmtiles-generic` + `build-pyramid` instead of tippecanoe. Requires a positive `--bin-count`. Works without decoded factors too (e.g. a `--no-ficture` run; no `genes_all.pmtiles` then). With `--in-bin-json`, the shared gene→bin assignment is passed to punkst (`--gene-bin-info`). See [Layers built with `--pmtiles-ficture2`](#layers-built-with-pmtiles-ficture2) for how the output differs. *(run_together: `--pmtiles-ficture2`, config `cartload.pmtiles` = `ficture2`)*
-    * `--point-min-zoom` / `--point-max-zoom` (int): Zoom range of the molecule layers with `--pmtiles-ficture2` (default: `10` / `18`).
+    * `--point-min-zoom` / `--point-max-zoom` (int): Zoom range of the molecule layers with `--pmtiles-ficture2` (default: `10` / `18`). Every molecule is kept at the maximum zoom; the levels below it are thinned to the point tile limits. *(run_together: `--point-max-zoom`, config `cartload.point_max_zoom`)*
     * `--polygon-min-zoom` / `--polygon-max-zoom` (int): Zoom range of the hexagon and cell-boundary layers with `--pmtiles-ficture2` (default: `10` / `18`).
 
     **Polygon PMTiles (hexagons, cells, boundaries)**:

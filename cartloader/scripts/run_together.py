@@ -155,7 +155,7 @@ KNOWN_SUBKEYS = {
     }),
     "cartload": frozenset({"pmtiles", "tile_format", "use_pmpoint", "sge_scale", "bin_count",
                           "bin_pmtiles_from_joined", "max_point_tile_bytes",
-                          "max_point_feature_counts"}),
+                          "max_point_feature_counts", "point_max_zoom"}),
     "resources": frozenset({"threads", "n_jobs", "max_ram_gb"}),
     "image_defaults": frozenset({
         "um_per_pixel", "um_per_pixel_json", "um_per_pixel_key", "georeferenced",
@@ -185,8 +185,13 @@ POINT_TILE_LIMITS = ("max_point_tile_bytes", "max_point_feature_counts")
 
 
 def point_tile_limit_flags(cart):
-    return [f"--{key.replace('_', '-')} {cart[key]}" for key in POINT_TILE_LIMITS
-            if cart.get(key) is not None]
+    flags = [f"--{key.replace('_', '-')} {cart[key]}" for key in POINT_TILE_LIMITS
+             if cart.get(key) is not None]
+    # Maximum zoom of the molecule PMTiles (`cartload.point_max_zoom` / --point-max-zoom;
+    # ficture2 backend only, checked in build_config). Unset leaves run_cartload2's default.
+    if cart.get("point_max_zoom") is not None:
+        flags.append(f"--point-max-zoom {cart['point_max_zoom']}")
+    return flags
 
 
 # Tile format of the molecule (point) PMTiles (`cartload.tile_format` / --tile-format).
@@ -934,6 +939,19 @@ def build_config(args):
     if not isinstance(cart.setdefault("bin_pmtiles_from_joined", False), bool):
         sys.exit(f"ERROR: cartload.bin_pmtiles_from_joined must be true or false; "
                  f"got {cart['bin_pmtiles_from_joined']!r}.")
+    # Maximum zoom of the molecule PMTiles: the level holding every molecule. Only the
+    # ficture2 backend takes it (punkst tile-op --pmtiles-zoom, which accepts up to 31).
+    if args.point_max_zoom is not None:
+        cart["point_max_zoom"] = args.point_max_zoom
+    pmz = cart.get("point_max_zoom")
+    if pmz is not None:
+        if isinstance(pmz, bool) or not isinstance(pmz, int) or not 1 <= pmz <= 31:
+            sys.exit(f"ERROR: cartload.point_max_zoom (--point-max-zoom) must be an integer "
+                     f"from 1 to 31; got {pmz!r}.")
+        if cart["pmtiles"] != "ficture2":
+            sys.exit("ERROR: cartload.point_max_zoom (--point-max-zoom) applies only to the "
+                     "ficture2 backend (cartload.pmtiles / --pmtiles-ficture2); "
+                     f"the backend is {cart['pmtiles']!r}.")
     if cart["tile_format"] == "MLT" and cart["pmtiles"] == "tippecanoe":
         sys.exit("ERROR: tile format MLT is not available with the tippecanoe backend "
                  "(cartload.pmtiles); use pmpoint or ficture2.")
@@ -4360,6 +4378,15 @@ def parse_arguments(_args):
                         "(cartload.max_point_feature_counts; default: run_cartload2's own, 300000). "
                         "Passed to run_tsv2pmtiles as --max-feature-counts; same scope as "
                         "--max-point-tile-bytes")
+    k.add_argument("--point-max-zoom", type=int, default=None,
+                   help="Maximum zoom level of the molecule (point) PMTiles, the level that "
+                        "holds every molecule (cartload.point_max_zoom; default: run_cartload2's "
+                        "own, 18). Only with --pmtiles-ficture2. Each level above 18 divides the "
+                        "molecules per full-zoom tile by about 4, for datasets too dense to "
+                        "render at zoom 18; the levels below it, zoom 18 included, are then "
+                        "thinned to the per-tile limits. On an already packaged output a new "
+                        "value takes effect only with --restart --only cartload, followed by a "
+                        "normal re-run")
     k.add_argument("--tile-format", type=str.upper, choices=list(TILE_FORMATS), default=None,
                    help="Tile format of the molecule (point) PMTiles (cartload.tile_format; "
                         "default: MVT). MLT needs the pmpoint or ficture2 backend")

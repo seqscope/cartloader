@@ -14,7 +14,7 @@ aux_args = {
         "in_fic_params", "out_fic_assets", "out_catalog",
         "rename_x", "rename_y", "colname_feature", "colname_count",
         "out_molecules_id", "bin_count",
-        "max_point_tile_bytes", "max_point_feature_counts",
+        "max_point_tile_bytes", "max_point_feature_counts", "point_max_zoom",
         "preserve_point_density_thres",
         "umap_colname_factor", "umap_colname_x", "umap_colname_y", "umap_min_zoom", "umap_max_zoom",
         "sge_scale", "pmtiles_pmpoint", "pmtiles_tippecanoe", "tile_format", "tile_format_pmpoint", "pmtiles_ficture2",
@@ -65,6 +65,7 @@ def parse_arguments(_args):
     aux_params.add_argument('--bin-count', type=int, help='Number of bins when splitting input molecules')
     aux_params.add_argument('--max-point-tile-bytes', type=int, help='Maximum tile size of points in bytes for the molecule PMTiles (run_cartload2 default: 3000000)')
     aux_params.add_argument('--max-point-feature-counts', type=int, help='Maximum features of points per tile for the molecule PMTiles (run_cartload2 default: 300000)')
+    aux_params.add_argument('--point-max-zoom', type=int, help='Maximum zoom of the molecule PMTiles built with --pmtiles-ficture2 (run_cartload2 default: 18)')
     aux_params.add_argument('--preserve-point-density-thres', type=int, help='Tippecanoe point-density preservation threshold')
     aux_params.add_argument('--sge-scale', type=int, help='Scale factor from input coordinates to output pixels')
     aux_params.add_argument('--pmtiles-pmpoint', action='store_true', default=False, help='Use pmpoint/MLT instead of tippecanoe for point PMTiles')
