@@ -36,6 +36,7 @@ def sge_format_generic(_args):
     incol_params.add_argument('--csv-colname-count', type=str, default=None, help='Column name of UMI count in --input. If not provided, each feature is assigned a count of 1 per pixel')
     incol_params.add_argument('--csv-colnames-others', nargs='+', default=[], help='Column names to keep from --input (e.g., cell_id, overlaps_nucleus). Affects aggregation')
     incol_params.add_argument('--csv-colnames-positive', nargs='+', default=[], help='Column names in --input whose value must be strictly positive; rows with a zero, negative or non-numeric value in any of them are dropped. Used to discard malformed records (e.g., SeqScope reads that failed to map carry lane/tile/X/Y of 0). The columns themselves are not carried into the output')
+    incol_params.add_argument('--csv-colnames-str', nargs='*', default=[], help='Column names in --input to read as text rather than numbers, so that IDs keep their exact form (e.g. a numeric cell_id with missing values is written as 17, not 17.0)')
     incol_params.add_argument('--csv-colname-feature-id', type=str, default=None, help='Column name of gene ID in --input, if available')
     incol_params.add_argument('--csv-colname-phredscore', type=str, default=None, help='Column name of Phred-scaled quality score (Q-Score) in --input. Use with --min-phred-score (platform: 10x_xenium; default: None)')
 
@@ -90,7 +91,8 @@ def sge_format_generic(_args):
     icols_count = [args.csv_colname_count] if args.csv_colname_count is not None else []
     icols = [args.csv_colname_x, args.csv_colname_y, args.csv_colname_feature_name, *args.csv_colnames_others, *icols_count, *args.csv_colnames_positive] + [c for c in [args.csv_colname_feature_id, args.csv_colname_feature_type, args.csv_colname_phredscore] if c]
 
-    iheader = pd.read_csv(args.input, nrows=1, sep=args.csv_delim, comment=csv_comment).columns.tolist()
+    str_args = {"dtype": {c: str for c in args.csv_colnames_str}} if args.csv_colnames_str else {}
+    iheader = pd.read_csv(args.input, nrows=1, sep=args.csv_delim, comment=csv_comment, **str_args).columns.tolist()
 
     # A '#'-prefixed header line (e.g. the SeqScope raw TSV "#lane<TAB>tile<TAB>X<TAB>...") is a
     # header, not a comment: reading it with comment="#" would drop it and promote the first data
@@ -102,6 +104,26 @@ def sge_format_generic(_args):
         iheader[0] = str(iheader[0]).lstrip("#")
         read_names = iheader
         print(f"Stripped '#' from the first column of the input header; reading it as: {iheader[0]}")
+    # With --csv-comment, a '#'-prefixed header line (e.g. "#geneID<TAB>x<TAB>y<TAB>MIDCount") is
+    # skipped as a comment, and the first data row is taken as the header. If the expected columns
+    # are missing from that header, look for them in the last leading '#' line and, if they are all
+    # there, use it as the header and read every row of the body as data.
+    header_row = 0
+    if csv_comment is not None and any(icol not in iheader for icol in icols):
+        opener = gzip.open if args.input.endswith(".gz") else open
+        last_hash = None
+        with opener(args.input, "rt") as fh:
+            for line in fh:
+                if not line.startswith("#"):
+                    break
+                last_hash = line
+        if last_hash is not None:
+            hash_names = last_hash.rstrip("\r\n").lstrip("#").split(args.csv_delim if args.csv_delim else "\t")
+            if all(icol in hash_names for icol in icols):
+                iheader = hash_names
+                read_names = hash_names
+                header_row = None
+                print(f"NOTE: --csv-comment skips '#' lines, so the column names are taken from the last leading '#' line: {hash_names}", file=sys.stderr)
     name_args = {"names": read_names} if read_names is not None else {}
 
     # * output header and output columns
@@ -129,7 +151,9 @@ def sge_format_generic(_args):
     # * sanity check for input and output columns
     #   - all specified input columns should be available in the input tsv
     for icol in icols:
-        assert icol in iheader, f"Missing input column(s) ({icol}) in the header of the input file: {iheader}."
+        assert icol in iheader, (f"Missing input column(s) ({icol}) in the header of the input file: {iheader}." +
+                                 (" With --csv-comment every line starting with '#' is skipped, so a '#'-prefixed header line is not read as the header; "
+                                  "the first remaining line is used instead." if csv_comment is not None else ""))
     #   - len of column should be consistent between input and output
     if args.csv_colname_count is not None:
         assert len(icols_count) == len(ocols_count), f"Mismatch in the number of UMI count columns in input(N={len(icols_count)}) and output (N={len(ocols_count)})"
@@ -142,7 +166,7 @@ def sge_format_generic(_args):
     # 4) feature preprocessing, read all features from the input and apply all ftr-related filters. 
     #   This returns a df with columns [feature, filtering]. For a keep feature, the filtering column is na
     if any([args.include_feature_list, args.exclude_feature_list, args.include_feature_regex, args.exclude_feature_regex, args.include_feature_type_regex]):
-        df_ftrinfo = pd.read_csv(args.input, usecols=[args.csv_colname_feature_name], sep=args.csv_delim, index_col=None, header=0, comment=csv_comment, **name_args)
+        df_ftrinfo = pd.read_csv(args.input, usecols=[args.csv_colname_feature_name], sep=args.csv_delim, index_col=None, header=header_row, comment=csv_comment, **name_args)
         feature_filter_args = {
             "include_feature_list": args.include_feature_list,
             "exclude_feature_list": args.exclude_feature_list,
@@ -179,7 +203,7 @@ def sge_format_generic(_args):
     filtered_out_rows = []
 
     # processing
-    for chunk in pd.read_csv(args.input, header=0, chunksize=500000, index_col=None, sep=args.csv_delim, comment=csv_comment, **name_args):
+    for chunk in pd.read_csv(args.input, header=header_row, chunksize=500000, index_col=None, sep=args.csv_delim, comment=csv_comment, **name_args, **str_args):
 
         Rraw=chunk.shape[0]
         if len(icols_count) > 0:

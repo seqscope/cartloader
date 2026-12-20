@@ -11,7 +11,7 @@ def parse_arguments(_args):
     """Parse command-line arguments."""
     repo_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-    parser = argparse.ArgumentParser(prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}", 
+    parser = argparse.ArgumentParser(prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}", 
                                     description="""
                                     Realign a GeoTIFF image based on the list of key points.
                                      """)
@@ -21,7 +21,7 @@ def parse_arguments(_args):
     parser.add_argument('--gdaltransform', type=str, default=f"gdaltransform", help='Path to gdal_transform binary')
     parser.add_argument('--gdal_translate', type=str, default=f"gdal_translate", help='Path to gdal_translate binary')
     parser.add_argument('--gdalwarp', type=str, default=f"gdalwarp", help='Path to gdalwarp binary')
-    parser.add_argument('--geotiff2pmtiles', type=str, default=f"{repo_dir}/submodules/geotiff2pmtiles/geotiff2pmtiles", help='Path to geotiff2pmtiles binary (default: geotiff2pmtiles)')
+    parser.add_argument('--geotiff2pmtiles', type=str, default=f"{repo_dir}/submodules/geotiff2pmtiles/geotiff2pmtiles", help='Path to geotiff2pmtiles binary (default: <cartloader_dir>/submodules/geotiff2pmtiles/geotiff2pmtiles)')
     parser.add_argument('--threads', type=int, default=None, help="Number of geotiff2pmtiles workers, passed as --concurrency (default: the binary's own default, one per core)")
     parser.add_argument('--max-ram-gb', type=float, default=None, help="Memory cap in GB for the geotiff2pmtiles tile store before it spills to disk, passed as --mem-limit <GB*1024> MB (default: the binary's own default, ~90%% of RAM)")
     parser.add_argument('--min-zoom', type=int, default=6, help='Minimum zoom level for PMTiles (default: 6)')

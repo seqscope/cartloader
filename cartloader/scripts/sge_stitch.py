@@ -1,8 +1,8 @@
-import sys, os, gzip, argparse, logging, warnings, shutil, re, copy, time, pickle, inspect, warnings, json, yaml
+import sys, os, gzip, argparse, logging, warnings, shutil, re, copy, time, pickle, inspect, warnings
 import pandas as pd
 import subprocess
 
-from cartloader.utils.utils import cmd_separator, scheck_app, add_param_to_cmd, log_dataframe, write_dict_to_file, execute_makefile
+from cartloader.utils.utils import cmd_separator, scheck_app, add_param_to_cmd, log_dataframe, execute_makefile
 from cartloader.utils.minimake import minimake
 from cartloader.scripts.sge_convert import sge_visual, sge_density_filtering, sge_visual_northup
 from cartloader.utils.orient_helper import update_orient
@@ -29,7 +29,6 @@ def sge_stitch(_args):
     inout_params.add_argument('--out-feature', type=str, default="feature.clean.tsv.gz", help='File name of output per-gene UMI count TSV under --out-dir (default: feature.clean.tsv.gz)')
     inout_params.add_argument('--out-minmax', type=str, default="coordinate_minmax.tsv", help='File name of output coordinate min/max TSV under --out-dir (default: coordinate_minmax.tsv)')
     inout_params.add_argument('--out-tile-minmax', type=str, default="coordinate_minmax_per_tile.tsv", help='File name of output per-tile coordinate min/max TSV under --out-dir (default: coordinate_minmax_per_tile.tsv)')
-    inout_params.add_argument('--out-json',  type=str, default=None, help='Path to output JSON summarizing SGE assets (default: <out-dir>/sge_assets.json)')
 
     key_params = parser.add_argument_group("Key Parameters", "Key output column names and numeric settings.")
     key_params.add_argument("--colname-count", type=str, default="count", help='Comma-separated output column name(s) for UMI count (default: count)')
@@ -55,6 +54,7 @@ def sge_stitch(_args):
     visual_params = parser.add_argument_group("SGE Visualization Parameters")
     visual_params.add_argument('--sge-visual', action='store_true', default=False, help='Enable visualization; if filtering is enabled, visualizes both unfiltered and filtered SGEs')
     visual_params.add_argument('--out-xy', type=str, default="xy.png", help='File name of output visualization image under --out-dir (default: xy.png). Filtered image is prefixed with --out-filtered-prefix')
+    visual_params.add_argument('--scale-xy', type=float, default=1.0, help='Micron per pixel resolution for xy.png (default: 1.0)')
     visual_params.add_argument('--north-up', action='store_true', default=False, help='If enabled, produce north-up GeoTIFF visualization')
     visual_params.add_argument('--out-northup-tif', type=str, default="xy_northup.tif", help='File name of north-up GeoTIFF under --out-dir (default: xy_northup.tif)')
     visual_params.add_argument('--srs', type=str, default='EPSG:3857', help='If --north-up, spatial reference system (default: EPSG:3857)')
@@ -80,24 +80,43 @@ def sge_stitch(_args):
     updated_minmax = []
     prerequisities = []
 
+    # Validate the inputs up front, so a mistake is reported as one clear message, not a traceback.
+    tile_format = "<transcript_path>,<feature_path>,<minmax_path>,<row>,<col>,<rotate>,<vertical_flip>,<horizontal_flip>"
+    if not args.out_dir:
+        parser.error("--out-dir is required.")
+    if not args.in_tiles:
+        parser.error(f"--in-tiles is required: give one or more tiles, each as \"{tile_format}\".")
+    if args.scale_xy <= 0:
+        parser.error(f"--scale-xy must be positive; got {args.scale_xy}.")
+
     os.makedirs(args.out_dir, exist_ok=True)
-    
-    if args.out_json is None:
-        args.out_json = os.path.join(args.out_dir, "sge_assets.json")
 
     # sge adds on
     tile_indices=[]
     for in_tile in args.in_tiles:
-        transcript, feature, minmax, row, col, rotate, vflip, hflip = in_tile.split(",")
+        fields = [x.strip() for x in in_tile.split(",")]
+        if len(fields) != 8:
+            parser.error(f"--in-tiles: expected 8 comma-separated fields ({tile_format}) but found {len(fields)} in \"{in_tile}\". "
+                         f"Leave a field empty to skip it (e.g. \"tile.tsv.gz,,,1,2,,,\").")
+        transcript, feature, minmax, row, col, rotate, vflip, hflip = fields
+
+        if not row.isdigit() or not col.isdigit():
+            parser.error(f"--in-tiles: row and column must be non-negative integers; got row \"{row}\", col \"{col}\" in \"{in_tile}\".")
+        for flip_name, flip_val in (("vertical_flip", vflip), ("horizontal_flip", hflip)):
+            if flip_val.lower() not in ("", "true", "false", "none"):
+                parser.error(f"--in-tiles: {flip_name} must be true, false, or empty; got \"{flip_val}\" in \"{in_tile}\".")
 
         tile_idx=f"r{row}c{col}"
         if tile_idx not in tile_indices:
             tile_indices.append(tile_idx)
         else:
-            raise ValueError(f"Found duplicate layout index (row {row}, col {col}).")
-        
-        if not os.path.exists(transcript):
-            raise FileNotFoundError(f"File not found: {transcript} (--in-tiles)")
+            parser.error(f"--in-tiles: more than one tile is placed at row {row}, col {col}.")
+
+        if not transcript:
+            parser.error(f"--in-tiles: the transcript path is empty in \"{in_tile}\".")
+        for label, path in (("transcript", transcript), ("feature", feature), ("minmax", minmax)):
+            if path and path != "None" and not os.path.exists(path):
+                parser.error(f"--in-tiles: {label} file not found: {path} (tile at row {row}, col {col}).")
         
         # missing feature or minmax
         missing_ftr = feature is None or feature == "None" or feature == ""
@@ -138,7 +157,10 @@ def sge_stitch(_args):
         rotate = str(rotate) if rotate else None
         vflip = str(vflip).lower() == "true"
         hflip = str(hflip).lower() == "true"
-        rotate, vflip, hflip = update_orient(rotate, vflip, hflip, f"tile:{tile_idx}")
+        try:
+            rotate, vflip, hflip = update_orient(rotate, vflip, hflip, f"tile:{tile_idx}")
+        except ValueError as e:
+            parser.error(f"--in-tiles: {e}")
         
         if rotate is not None or vflip or hflip:
             ori_abbr = [tile_idx]
@@ -162,7 +184,7 @@ def sge_stitch(_args):
                                     f"--out-minmax {ori_minmax}",
                                     f"--in-feature {feature}",
                                     f"--out-feature {ori_feature}",
-                                    f"--rotate {rotate}",
+                                    f"--rotate {rotate}" if rotate is not None else "",
                                     f"--flip-horizontal" if hflip else "",
                                     f"--flip-vertical" if vflip else "",
                                 ])
@@ -221,13 +243,6 @@ def sge_stitch(_args):
     cmds.append(f'[ -f {out_transcript_f} ] && [ -f {out_feature_f} ] && [ -f {out_minmax_f} ] && touch {sge_stitch_flag}')
     mm.add_target(sge_stitch_flag, prerequisities+[tile_minmax], cmds)
 
-    sge_assets={
-            "transcript": out_transcript_f,
-            "feature": out_feature_f,
-            "minmax": out_minmax_f,
-            "density_filtering": False
-        }
-
     # filter by density
     if args.filter_by_density:
         filtered_transcript_f = os.path.join(args.out_dir, f"{args.out_filtered_prefix}.transcripts.unsorted.tsv.gz")
@@ -257,12 +272,6 @@ def sge_stitch(_args):
         }
         mm = sge_density_filtering(mm, sge_filtering_dict)
 
-        # update sge_assets
-        sge_assets["transcript"] = filtered_transcript_f
-        sge_assets["feature"] = filtered_feature_f
-        sge_assets["minmax"] = filtered_minmax_f
-        sge_assets["density_filtering"] = True
-
     # generate feature distribution file
     out_dist_f = os.path.join(args.out_dir, "feature.distribution.tsv.gz")    
     cmds = cmd_separator([], f"Creating feature distribution file: {out_dist_f}")
@@ -277,27 +286,18 @@ def sge_stitch(_args):
 
     # draw xy plot for visualization
     if args.sge_visual:
-        mm = sge_visual(mm, out_transcript_f, out_minmax_f, out_xy_f, [sge_stitch_flag], args.spatula)
+        mm = sge_visual(mm, out_transcript_f, out_minmax_f, out_xy_f, [sge_stitch_flag], args.spatula, args.scale_xy)
         if args.north_up:
             out_xyn_f = os.path.join(args.out_dir, args.out_northup_tif)
             mm = sge_visual_northup(mm, out_xy_f, out_xyn_f, out_minmax_f, [sge_stitch_flag], 
                                     srs=args.srs, resample=args.resample, gdalwarp=args.gdalwarp, gdal_translate=args.gdal_translate)
-        sge_assets["visual"]={
-            "png": out_xyn_f if args.north_up else out_xy_f,
-            "northup": args.north_up
-        }
 
         if args.filter_by_density:
-            mm = sge_visual(mm, filtered_transcript_f, filtered_minmax_f, filtered_xy_f, [sge_filtered_flag], args.spatula)
+            mm = sge_visual(mm, filtered_transcript_f, filtered_minmax_f, filtered_xy_f, [sge_filtered_flag], args.spatula, args.scale_xy)
             if args.north_up:
                 filtered_xyn_f= os.path.join(args.out_dir, f"{args.out_filtered_prefix}.{args.out_northup_tif}")
                 mm = sge_visual_northup(mm, filtered_xy_f, filtered_xyn_f, filtered_minmax_f, [sge_filtered_flag],
                                         srs=args.srs, resample=args.resample, gdalwarp=args.gdalwarp, gdal_translate=args.gdal_translate)
-
-            sge_assets["visual"]={
-                "png": filtered_xyn_f if args.north_up else filtered_xy_f,
-                "northup": args.north_up
-            } 
 
     # write makefile
     if len(mm.targets) == 0:
@@ -308,9 +308,6 @@ def sge_stitch(_args):
     mm.write_makefile(make_f)
     
     execute_makefile(make_f, dry_run=args.dry_run, restart=args.restart, n_jobs=args.n_jobs)
-
-    # write down a json file when execute
-    write_dict_to_file(sge_assets, args.out_json, check_equal=True)
 
 
 if __name__ == "__main__":

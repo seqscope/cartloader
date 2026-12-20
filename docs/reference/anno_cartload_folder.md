@@ -1,7 +1,7 @@
 # AI Annotation (`anno_cartload_folder`)
 
 !!! tip "Usually run for you"
-    [`run_together`](./run_together.md#publishing) calls `anno_cartload_folder` in its `anno` stage: `--anno` uses the per-factor annotator and `--anno-deep` adds `--deep`. This page is for annotating a packaged directory directly, step by step.
+    [`run_together`](./run_together.md#publishing) calls `anno_cartload_folder` in its `anno` stage: `--anno` uses the per-factor annotator and `--anno-deep` adds `--deep`. This page documents what the stage does, its options, and its outputs.
 
 ## Overview
 
@@ -126,3 +126,7 @@ In each annotated directory:
 - The catalog rewritten in place with `alias_ai: <factor-id>-alias-ai.tsv` on each annotated factor, plus a backup of the previous catalog at `<catalog><backup-suffix>` (written on every run).
 
 For `--multi-sample`, alias files are written at the `cartl/` root and in every sample sub-folder listed under `samples:` in `multi-catalog.yaml`.
+
+!!! info "Related guides"
+    - Setting up a provider and API key, and what annotation costs in requests: [Share and Publish](../vignettes/publish.md).
+    - Where annotation sits in a run: [How the Pipeline Works](../vignettes/concepts.md).

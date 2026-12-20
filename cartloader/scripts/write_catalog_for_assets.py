@@ -2,14 +2,14 @@ import sys, os, gzip, argparse, logging, warnings, shutil, subprocess, ast, json
 import pandas as pd
 import yaml
 
-from cartloader.utils.utils import cmd_separator, scheck_app, create_custom_logger, load_file_to_dict, write_dict_to_file, update_and_copy_paths
+from cartloader.utils.utils import cmd_separator, scheck_app, create_custom_logger, load_file_to_dict, write_dict_to_file
 
 def parse_arguments(_args):
     """
     Write a new YAML file or update an existing YAML file for all output assets
     """
     
-    parser = argparse.ArgumentParser(prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}", description="Write YAML for all output assets")
+    parser = argparse.ArgumentParser(prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}", description="Write YAML for all output assets")
 
     inout_params = parser.add_argument_group("Input/Output Parameters", "Input/output directories and files")
     inout_params.add_argument('--out-catalog', type=str, required=True, help='JSON/YAML file containing the output assets')
@@ -17,9 +17,6 @@ def parse_arguments(_args):
     inout_params.add_argument('--sge-index', type=str, help='Path to an index TSV file containing the SGE output converted to PMTiles.')
     inout_params.add_argument('--sge-counts', type=str, help='Path to a JSON file containing SGE counts per gene')
     inout_params.add_argument('--fic-assets', type=str,  help='Path to a JSON/YAML file containing FICTURE output assets')
-    inout_params.add_argument('--background-assets', type=str, nargs="+", default=[], help='Path(s) of one or more JSON/YAML file(s) containing background assets, if present')
-    inout_params.add_argument('--cell-assets', type=str, nargs="+", default=[], help='Path(s) to one or more JSON/YAML file(s) containing cell segmentation assets, if present')
-    inout_params.add_argument('--square-assets', type=str, nargs="+", default=[], help='Path(s) to one or more JSON/YAML file(s) containing square assets, if present')
     inout_params.add_argument('--basemap', type=str, nargs="+", default=[], help='One or more basemap assets. Each must be in the format "id:filename" or "id1:id2:filename", where each ID represents a basemap identifier.')    
     inout_params.add_argument('--basemap-dir', type=str, default=None, help='Directory containing the basemap files. By default, the directory of the out-catalog file is used as the basemap directory.')
     inout_params.add_argument('--overview', type=str, help='Specify one of these basemaps as the overview asset, using its filename.')
@@ -102,7 +99,7 @@ def write_catalog_for_assets(_args):
         catalog_dict["assets"]["overview"]=args.overview
 
     # - factors
-    if args.fic_assets is not None or len(args.cell_assets)>0 or len(args.square_assets) >0:
+    if args.fic_assets is not None:
         logger.info(f"Reading the Factor layers")
         if "factors" not in catalog_dict["assets"]:
             factors_list=[]
@@ -113,26 +110,6 @@ def write_catalog_for_assets(_args):
             logger.info(f"Updating Factor layer with the FICTURE assets from {args.fic_assets}")
             fic_assets = load_file_to_dict(args.fic_assets)
             factors_list.extend(fic_assets)
-
-        if len(args.cell_assets)>0:
-            logger.info(f"Updating Factor layer with the cell assets from {args.cell_assets}")
-            for cell_assets_f in args.cell_assets:
-                cell_assets = load_file_to_dict(cell_assets_f)
-                # update_and_copy_paths will update the path to be only filename, which fits the needs of catalog.yaml
-                cell_assets = update_and_copy_paths(cell_assets, out_dir, skip_keys=["id", "name", "cells_id", "cell_id", "raw_pixel_col"], exe_copy=True)
-                # check if any item in the factor_list already has the same id as cell_assets['id'], if so, remove it first
-                factors_list = [item for item in factors_list if item.get('id') != cell_assets.get('id')]
-                factors_list.append(cell_assets)
-                flags.append(f"{cell_assets_f}.done")
-
-        if len(args.square_assets)>0:
-            logger.info(f"Updating Factor layer with the square assets from {args.square_assets}")
-            for square_assets_f in args.square_assets:
-                square_assets = load_file_to_dict(square_assets_f)
-                square_assets = update_and_copy_paths(square_assets, out_dir, skip_keys=["id", "name", "square_id", "raw_pixel_col"], exe_copy=True)
-                factors_list = [item for item in factors_list if item.get('id') != square_assets.get('id')]
-                factors_list.append(square_assets)
-                flags.append(f"{square_assets_f}.done")
 
         if factors_list:
             normalized_factors = []
@@ -168,7 +145,7 @@ def write_catalog_for_assets(_args):
 
     # - basemap
     #   * load basemap dict
-    if len(args.background_assets)>0 or len(args.basemap)>0 :
+    if len(args.basemap)>0 :
         # define basemap_dict
         if "basemap" not in catalog_dict["assets"]:
             basemap_dict = {}
@@ -198,15 +175,7 @@ def write_catalog_for_assets(_args):
                     sys.exit(1)
                 if basemap_type != "sge":
                     flags.append(os.path.join(args.basemap_dir, f"{basemap_fn}.yaml.done"))
-    
-        if len(args.background_assets)>0:
-            for background_assets_f in args.background_assets:
-                ## each backgroudn_assets file should contains only one key:value pair 
-                background_assets = load_file_to_dict(background_assets_f)
-                background_assets = update_and_copy_paths(background_assets, out_dir, skip_keys=[], exe_copy=True)
-                basemap_dict.update(background_assets)
-                flags.append(f"{background_assets_f}.done")
-            
+
         catalog_dict["assets"]["basemap"] = basemap_dict
 
     ## write the output catalog

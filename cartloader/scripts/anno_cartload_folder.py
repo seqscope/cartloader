@@ -7,7 +7,7 @@ logger = create_custom_logger(__name__)
 
 def parse_arguments(_args):
     parser = argparse.ArgumentParser(
-        prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",
+        prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",
         description="AI-annotate the factors of a CartoStore output folder (or an uploaded S3 dataset), "
                     "writing per-factor alias TSVs and recording them in the catalog.")
     parser.add_argument('--s3-dir', type=str, help='S3 directory to annotate in place (mutually exclusive with --cartl-dir)')

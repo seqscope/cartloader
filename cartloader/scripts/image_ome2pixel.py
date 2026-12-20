@@ -15,7 +15,7 @@ from cartloader.utils.color_helper import hex_to_rgb255
 
 def parse_arguments(_args):
     # [Previous argument parsing code remains the same]
-    parser = argparse.ArgumentParser(prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",  description="Convert Aligned Histology from 10x Xenium or Vizgen MERSCOPE to a flat image")
+    parser = argparse.ArgumentParser(prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",  description="Convert Aligned Histology from 10x Xenium or Vizgen MERSCOPE to a flat image")
 
     # Add existing arguments
     inout_params = parser.add_argument_group("Input/Output Parameters")

@@ -120,7 +120,6 @@ class minimake:
 
 # Example usage
 if __name__ == "__main__":
-    create_source_files()
     mm = minimake()
     mm.add_target("program.exe", ["main.o", "utils.o"], ["gcc -o program.exe main.o utils.o"])
     mm.add_target("main.o", ["main.c", "utils.h"], ["gcc -c main.c"])

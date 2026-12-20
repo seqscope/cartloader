@@ -1,14 +1,29 @@
 # Cell Analysis Import
 
-!!! tip "Usually run for you"
-    [`run_together`](./run_together.md) calls these importers when a platform's cell-analysis outputs are present (e.g., `import_visiumhd_cell` for Space Ranger segmentation, `import_xenium_cell` for per-sample Xenium Ranger clusters in joint runs). This page is for importing cell analyses directly, step by step.
+!!! tip "Run by `run_together`"
+    [`run_together`](./run_together.md) calls these importers in its `images` stage, after packaging, when a platform's own cell-analysis outputs are present. See [How `run_together` runs these commands](#how-run_together-runs-these-commands).
 
 ## Overview
 
-Import platform‑specific cell analysis outputs (cells, boundaries, clusters/DE, UMAP), convert them to web‑ready PMTiles layers, write an asset JSON for [`run_cartload2 --cell-assets`](./run_cartload2.md), and optionally register them in an existing `catalog.yaml`. Two commands are available:
+Import platform‑specific cell analysis outputs (cells, boundaries, clusters/DE, UMAP), convert them to web‑ready PMTiles layers, write an asset JSON describing them, and optionally register them in an existing `catalog.yaml` (`--update-catalog`). In other words, these commands take the cell segmentation and clustering that the instrument's own software (Xenium Ranger, Space Ranger) already computed and add it to the package as one more cell layer, next to the layers that CartLoader computes itself. Two commands are available:
 
 - `import_xenium_cell` for 10x Xenium Ranger outputs;
 - `import_visiumhd_cell` for 10x Visium HD Space Ranger segmented outputs.
+
+---
+## How `run_together` runs these commands
+
+| Command | When `run_together` runs it | Layer id | Options `run_together` passes |
+|---|---|---|---|
+| `import_visiumhd_cell` | `--platform 10x_visium_hd`, for each sample whose `--in-dir` contains `segmented_outputs/` (otherwise a note says the layer is not imported) | `spaceranger` | `--in-dir <in-dir> --outprefix <package dir>/spaceranger --all --update-catalog` |
+| `import_xenium_cell` | `--platform 10x_xenium` (and `10x_atera`), **joint runs only** (`--samples` with two or more samples), for each sample that has the cell table, the boundaries and the cluster file | `xeniumranger` (Atera: `graphclust`, `azimuth-broad` and the other label sets) | `--in-dir`, `--outprefix <package dir>/<layer id>`, `--all --update-catalog`, `--csv-cells`, `--csv-boundaries` and `--csv-clust` with the sample's files, and `--pixel` with the sample's converted transcript TSV under `<out-dir>/tsv/<sample>/` (pseudobulk and DE from the transcripts) |
+
+`<package dir>` is the sample's directory under `<out-dir>/cartl/`. In a **single-sample** Xenium run the 10x clusters are not imported with `import_xenium_cell`: they become the `xeniumranger` cell analysis of [`run_ficture2_multi_cells`](./run_ficture2_multi_cells.md), which also decodes them at pixel level.
+
+Every option not in the table keeps its default and is **not settable from `run_together`**: there is no config key or `extra_flags` list for these commands. File locations follow the standard Space Ranger and Xenium Ranger layouts given below; for a Xenium joint run with other file names, give the files as columns of the sample sheet (see [`run_together` inputs](./run_together_inputs.md)).
+
+!!! warning "Incomplete outputs stop the run"
+    `run_together` decides whether to import from the presence of `segmented_outputs/` alone. If that directory exists but a required file is missing (for example the UMAP projection, which `--all` needs on Visium HD), `import_visiumhd_cell` stops with an error and the `images` stage fails. Remove or complete the directory, then rerun.
 
 ---
 ## Requirements
@@ -41,28 +56,18 @@ Adds (or replaces, by ID) the cell factor in `assets.factors` of an existing cat
 ### Pseudobulk and DE
 By default both commands regenerate a cluster pseudobulk matrix and a cluster DE table from expression data, rather than using the platform's DE CSV:
 
-- **Xenium**: needs either `--pixel` (a transcript TSV with cell ID, gene, and count columns) or a cell-feature MEX (`--mex-dir`, or `CELL_FEATURE_MEX` in the JSON). Use `--skip-redo-diffexp` to read the DE CSV instead, and add `--skip-redo-pseudobulk` to skip the pseudobulk (then no expression source is needed).
-- **Visium HD**: uses the cell-feature MEX (`--mtx-cells` / `CELL_FEATURE_MEX`) and runs with `--cells`. Either `--skip-mex-pseudobulk` or `--skip-mex-diffexp` switches to the DE CSV. Run `--boundaries` together with `--cells` (or with a skip flag) so a DE table is written.
+- **Xenium**: needs either `--pixel` (a transcript TSV with cell ID, gene, and count columns) or a cell-feature MEX (`--mex-dir`). Use `--skip-redo-diffexp` to read the DE CSV instead, and add `--skip-redo-pseudobulk` to skip the pseudobulk (then no expression source is needed).
+- **Visium HD**: uses the cell-feature MEX (`--mtx-cells`) and runs with `--cells`. Either `--skip-mex-pseudobulk` or `--skip-mex-diffexp` switches to the DE CSV. Run `--boundaries` together with `--cells` (or with a skip flag) so a DE table is written.
 
 ---
 ## Example Usage
-!!! warning "Two Input Modes"
 
-    Each command accepts one of two mutually exclusive input modes:
-
-    - JSON mode: pass `--in-json` (e.g., a manifest from `load_xenium_ranger` / `load_space_ranger`; keys are read from its `CELLS` section when present).
-    - Manual mode: pass `--in-dir`; file locations are relative to it (absolute paths are also accepted for Xenium).
+Both commands require `--in-dir`; file locations are relative to it (absolute paths are also accepted for Xenium).
 
 === "Xenium Example"
 
     ```bash
-    # JSON input mode (keys: CELL, BOUNDARY, CLUSTER, DE; optional UMAP_PROJ, CELL_FEATURE_MEX)
-    cartloader import_xenium_cell \
-      --all \
-      --outprefix /path/to/out/xeniumranger \
-      --in-json /path/to/xenium_ranger_assets.json
-
-    # Manual input mode (pseudobulk/DE regenerated from the cell-feature MEX)
+    # Pseudobulk/DE regenerated from the cell-feature MEX
     cartloader import_xenium_cell \
       --all \
       --outprefix /path/to/out/xeniumranger \
@@ -77,13 +82,7 @@ By default both commands regenerate a cluster pseudobulk matrix and a cluster DE
 === "Visium HD Example"
 
     ```bash
-    # JSON input mode (keys: CELL_FEATURE_MEX, CELL_GEOJSON, CLUSTER, DE; optional UMAP_PROJ; scale from SGE.SCALE)
-    cartloader import_visiumhd_cell \
-      --cells --boundaries \
-      --outprefix /path/to/out/spaceranger \
-      --in-json /path/to/space_ranger_assets.json
-
-    # Manual input mode (defaults match the Space Ranger layout)
+    # Defaults match the Space Ranger layout
     cartloader import_visiumhd_cell \
       --cells --boundaries \
       --outprefix /path/to/out/spaceranger \
@@ -112,13 +111,9 @@ By default both commands regenerate a cluster pseudobulk matrix and a cluster DE
 - `--name` (str): Display name for the cell factor (default: basename of `--outprefix`).
 
 === "Xenium Input"
-    **JSON Mode**:
+    **Input files** (relative to `--in-dir`, or absolute):
 
-    - `--in-json` (str): JSON/YAML with keys `CELL`, `BOUNDARY`, `CLUSTER`, `DE`, and optionally `UMAP_PROJ`, `CELL_FEATURE_MEX`, `PIXEL`.
-
-    **Manual Mode** (relative to `--in-dir`, or absolute):
-
-    - `--in-dir` (str): Base input directory.
+    - `--in-dir` (str, required): Base input directory.
     - `--csv-cells` (str): Cell table, CSV or Parquet (default: `cells.csv.gz`).
     - `--csv-boundaries` (str): Cell boundary CSV whose first three columns are cell ID, X, and Y (default: `cell_boundaries.csv.gz`).
     - `--csv-clust` (str): Cluster CSV (default: `analysis/clustering/gene_expression_graphclust/clusters.csv`).
@@ -129,19 +124,15 @@ By default both commands regenerate a cluster pseudobulk matrix and a cluster DE
 
     **Expression source and DE**:
 
-    - `--pixel` (str): Transcript TSV with cell IDs, used as given (not under `--in-dir`); takes precedence over `--mex-dir`. In JSON mode the path is read from the `PIXEL` key and `--pixel` only selects this route.
+    - `--pixel` (str): Transcript TSV with cell IDs, used as given (not under `--in-dir`); takes precedence over `--mex-dir`.
     - `--pixel-colname-cell-id` / `--pixel-colname-gene` / `--pixel-colname-count` (str): Columns in `--pixel` (default: `cell_id` / `gene` / `count`).
     - `--skip-redo-diffexp` (flag): Use the DE CSV instead of regenerating DE.
     - `--skip-redo-pseudobulk` (flag): Do not regenerate the pseudobulk (requires `--skip-redo-diffexp`).
 
 === "Visium HD Input"
-    **JSON Mode**:
+    **Input files** (relative to `--in-dir`):
 
-    - `--in-json` (str): JSON/YAML with keys `CELL_FEATURE_MEX`, `CELL_GEOJSON`, `CLUSTER`, `DE`, and optionally `UMAP_PROJ` (under `CELLS`); `SGE.SCALE` supplies the scale JSON.
-
-    **Manual Mode** (relative to `--in-dir`):
-
-    - `--in-dir` (str): Space Ranger output directory.
+    - `--in-dir` (str, required): Space Ranger output directory.
     - `--mtx-cells` (str): Cell-feature MEX directory (default: `segmented_outputs/filtered_feature_cell_matrix`).
     - `--geojson-cells` (str): Cell segmentation GeoJSON (default: `segmented_outputs/cell_segmentations.geojson`).
     - `--csv-clust` (str): Cluster CSV (default: `segmented_outputs/analysis/clustering/gene_expression_graphclust/clusters.csv`).
@@ -212,5 +203,10 @@ Written next to `--outprefix`:
 - `<outprefix>-cells-bulk-de.tsv`: Cluster DE table.
 - `<outprefix>-pseudobulk.tsv.gz` and `<outprefix>-info.tsv`: Cluster pseudobulk and factor info (when regenerated).
 - `<outprefix>-umap.tsv.gz`, `<outprefix>-umap.pmtiles`, `<outprefix>.umap.png`, `<outprefix>.umap.single.binary.png`: UMAP outputs (with `--umap`).
-- `<outprefix>_assets.json`: Cell asset entry for `run_cartload2 --cell-assets` (always written).
+- `<outprefix>_assets.json`: Cell asset entry (always written). No packaging command reads it; `--update-catalog` adds the layer to the catalog.
 - With `--update-catalog`: the catalog rewritten with the cell factor in `assets.factors`.
+
+!!! info "Related guides"
+    - The cell layers each platform gets: [Understanding Your Results](../vignettes/results.md).
+    - A full Visium HD example: [Visium HD Full Run](../vignettes/pipelines/visiumhd.md).
+    - A failed `images` stage: [Troubleshooting](../faq/troubleshooting.md).

@@ -8,7 +8,7 @@ from cartloader.utils.color_helper import normalize_rgb
 
 
 def parse_arguments(_args):
-    parser = argparse.ArgumentParser(prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}", description="Render a color map legend image from TSV.")
+    parser = argparse.ArgumentParser(prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}", description="Render a color map legend image from TSV.")
     parser.add_argument("--in-tsv", required=True, help="Input TSV with columns [Name, R, G, B].")
     parser.add_argument("--out-png", required=True, help="Output PNG file path.")
     parser.add_argument("--swatch-size", type=float, default=0.6, help="Size of each color swatch.")

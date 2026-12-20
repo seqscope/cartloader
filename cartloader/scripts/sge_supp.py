@@ -5,7 +5,7 @@ import math
 
 def parse_arguments(_args):
     """Parse command-line arguments."""
-    parser = argparse.ArgumentParser(prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}", 
+    parser = argparse.ArgumentParser(prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}", 
                                     description="""Generate a feature or a minmax file for the SGE in FICTURE-compatible format. """)
     parser.add_argument("--in-transcript", type=str, help="Input file.", required=True)
     parser.add_argument("--chunk-size", type=int, default=10**6, help="Chunk size for processing (default: 10^6).")

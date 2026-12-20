@@ -40,7 +40,7 @@ def flexopen(path, mode="rt"):
 
 def parse_arguments(_args):
     parser = argparse.ArgumentParser(
-        prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",
+        prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",
         description="Convert a Stereo-seq cell-bin GEM (from 'saw convert gef2gem --cellbin-gem') "
                     "into the X/Y/gene/count/cell_id TSV (with a header row) used for cell-level analysis.")
 

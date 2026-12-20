@@ -1,7 +1,24 @@
 # Upload to Zenodo
 
 !!! tip "Not part of `run_together`"
-    [`run_together`](./run_together.md#publishing) has no Zenodo stage; its publishing step uploads to S3 only. Run `upload_zenodo` yourself on a packaged directory (e.g., `cartl/<id>/`).
+    [`run_together`](./run_together.md) has no Zenodo stage; its publishing step uploads to S3 only. Run `upload_zenodo` yourself on a packaged directory (`cartl/<catalog id>/`) after the run has finished. [Share and Publish](../vignettes/publish.md#deposit-on-zenodo) walks through a complete deposit.
+
+!!! warning "A default `run_together` package has too many files"
+    `upload_zenodo` aborts when the deposition would hold more than 100 files. Every built-in `run_together` profile packages up to 500 gene-bin files (`genes_bin*.pmtiles`), all listed in `catalog.yaml`, so a default package cannot be deposited as it is. Repackage it with fewer bins first:
+
+    ```bash
+    cartloader run_together <the options of your run> --bin-count 50 --restart --only cartload
+    cartloader run_together <the options of your run> --bin-count 50
+    ```
+
+    The first command rebuilds the packaging stage only; the second brings the later stages (images, annotation) up to date. Then count the files `--upload-method catalog` would send, and use a smaller `--bin-count` if the result is above 100:
+
+    ```bash
+    cd /path/to/out/cartl/sample_dir
+    grep -E "\." catalog.yaml | awk '{print $NF}' | sort -u | wc -l    # add 1 for catalog.yaml itself
+    ```
+
+    Gene-bin files left over from the earlier packaging stay in the directory but are no longer in the catalog. They are skipped by `--upload-method catalog` and would be uploaded by `--upload-method all`.
 
 ## Overview
 
@@ -20,7 +37,8 @@ Use `upload_zenodo` to publish `CartLoader` outputs (PMTiles, factor files, and 
 ---
 ## Requirements
 
-- A packaged directory from [`run_cartload2`](./run_cartload2.md) with a `catalog.yaml` (for `--upload-method catalog`).
+- A packaged directory with a `catalog.yaml` (for `--upload-method catalog`), such as a `cartl/<catalog id>/` written by [`run_together`](./run_together.md).
+- No more than 100 files in the deposition after the upload (see the warning above).
 - A Zenodo access token saved in a file.
 - For a new deposition: `--title` and at least one `--creators` entry.
 - (Optional) A Zenodo deposition ID to upload to an existing deposition.
@@ -46,7 +64,7 @@ Use `upload_zenodo` to publish `CartLoader` outputs (PMTiles, factor files, and 
     ```bash
     cartloader upload_zenodo \
       --upload-method catalog \
-      --in-dir /path/to/run_cartload2/output/directory \
+      --in-dir /path/to/out/cartl/sample_dir \
       --zenodo-token /path/to/zenodo_token.txt \
       --title  "Title Info" \
       --creators "Lastname, Firstname" \
@@ -63,7 +81,7 @@ Use `upload_zenodo` to publish `CartLoader` outputs (PMTiles, factor files, and 
 
     cartloader upload_zenodo \
       --upload-method catalog \
-      --in-dir /path/to/run_cartload2/output/directory \
+      --in-dir /path/to/out/cartl/sample_dir \
       --zenodo-token /path/to/zenodo_token.txt \
       --zenodo-deposition-id ${zenodo_deposition_id}
     ```
@@ -75,13 +93,36 @@ Use `upload_zenodo` to publish `CartLoader` outputs (PMTiles, factor files, and 
     ```bash
     cartloader upload_zenodo \
       --upload-method files \
-      --in-dir /path/to/run_cartload2/output/directory \
+      --in-dir /path/to/out/cartl/sample_dir \
       --files catalog.yaml genes_all.pmtiles some_factor.pmtiles \
       --zenodo-token /path/to/zenodo_token.txt \
       --zenodo-deposition-id ${zenodo_deposition_id}
     ```
 
     - `--upload-method files`: Upload only the files given by `--files`.
+
+=== "Docker"
+
+    ```bash
+    zenodo_token=/path/to/zenodo_token.txt    # on your machine
+
+    docker run --rm -v ${work_dir}:/data \
+      -v ${zenodo_token}:/root/zenodo_token:ro \
+      hyunminkang/cartloader:latest \
+      upload_zenodo \
+      --upload-method catalog \
+      --in-dir /data/out/cartl/sample_dir \
+      --zenodo-token /root/zenodo_token \
+      --title  "Title Info" \
+      --creators "Lastname, Firstname" \
+      --description "Description Info"
+    ```
+
+    - The token file is mounted read-only into the container; `--in-dir` and `--zenodo-token` are paths inside the container.
+
+### Joint (multi-sample) runs
+
+`upload_zenodo` uploads one directory per call and does not read `multi-catalog.yaml`. Files are stored under their basenames, and every sample directory has its own `catalog.yaml`, so the samples of a joint run cannot share one deposition. Deposit each `cartl/<multi_id>-<sample_id>/` as a separate deposition; each is self-contained. Depositing the collection as one linked unit is not supported.
 
 ---
 
@@ -92,7 +133,7 @@ Use `upload_zenodo` to publish `CartLoader` outputs (PMTiles, factor files, and 
 - `--upload-method` (str): Which files to upload (default: `all`).
 
     !!! info "`--upload-method` Options"
-        * `all`: every regular file directly in `--in-dir` (not recursive; includes Makefiles, logs, and flag files);
+        * `all`: every regular file directly in `--in-dir` (not recursive; includes Makefiles, logs, and done flags);
         * `catalog`: the files referenced by `catalog.yaml`, plus the catalog itself;
         * `files`: only the files given by `--files`.
 
@@ -120,3 +161,6 @@ Use `upload_zenodo` to publish `CartLoader` outputs (PMTiles, factor files, and 
 
 - Files uploaded to the Zenodo deposition (existing draft, new version draft, or new deposition); the deposition ID is printed.
 - With `--upload-method catalog` (not in dry-run mode): `<in-dir>/cartload.zenodo.done` is touched after the basics group, even if some of its files failed to upload, and `<file>.zenodo.done` is written next to each successfully uploaded basemap or optional file. Check the log for failures before relying on these flags.
+
+!!! info "Related guides"
+    - What a packaged directory contains: [Understanding Your Results](../vignettes/results.md).

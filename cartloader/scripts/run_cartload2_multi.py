@@ -13,15 +13,14 @@ aux_args = {
     "params": [
         "in_fic_params", "out_fic_assets", "out_catalog",
         "rename_x", "rename_y", "colname_feature", "colname_count",
-        "out_molecules_id", "max_join_dist_um", "join_tile_size", "bin_count",
-        "max_point_tile_bytes", "max_point_feature_counts",
+        "out_molecules_id", "bin_count",
+        "max_point_tile_bytes", "max_point_feature_counts", "point_max_zoom",
         "preserve_point_density_thres",
         "umap_colname_factor", "umap_colname_x", "umap_colname_y", "umap_min_zoom", "umap_max_zoom",
         "sge_scale", "pmtiles_pmpoint", "pmtiles_tippecanoe", "tile_format", "tile_format_pmpoint", "pmtiles_ficture2",
         "bin_pmtiles_from_joined",
-        "skip_umap", "skip_raster",
+        "skip_umap", "skip_umap_png", "skip_raster",
         "keep_intermediate_files",
-        "transparent_below", "transparent_above",
         "cell_fit",
     ],
     "env": ["gzip", "pmtiles", "gdal_translate", "gdaladdo", "tippecanoe", "spatula", "pmpoint", "ficture2"],
@@ -31,7 +30,7 @@ aux_args = {
 
 def parse_arguments(_args):
     parser = argparse.ArgumentParser(
-        prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",
+        prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",
         description="Package a multi-sample FICTURE run into per-sample PMTiles (one run_cartload2 per sample, "
                     "in parallel) plus a shared multi-catalog YAML.")
 
@@ -63,11 +62,10 @@ def parse_arguments(_args):
     aux_params.add_argument('--rename-x', type=str, help='Column rename mapping for X (old:new)')
     aux_params.add_argument('--rename-y', type=str, help='Column rename mapping for Y (old:new)')
     aux_params.add_argument('--out-molecules-id', type=str, help='Base name for output molecules PMTiles')
-    aux_params.add_argument('--max-join-dist-um', type=float, help='Max distance (µm) to associate molecules with pixels')
-    aux_params.add_argument('--join-tile-size', type=float, help='Tile size (µm) when joining molecules with pixels')
     aux_params.add_argument('--bin-count', type=int, help='Number of bins when splitting input molecules')
-    aux_params.add_argument('--max-point-tile-bytes', type=int, help='Maximum tile size of points in bytes for the molecule PMTiles (run_cartload2 default: 1000000)')
-    aux_params.add_argument('--max-point-feature-counts', type=int, help='Maximum features of points per tile for the molecule PMTiles (run_cartload2 default: 100000)')
+    aux_params.add_argument('--max-point-tile-bytes', type=int, help='Maximum tile size of points in bytes for the molecule PMTiles (run_cartload2 default: 3000000)')
+    aux_params.add_argument('--max-point-feature-counts', type=int, help='Maximum features of points per tile for the molecule PMTiles (run_cartload2 default: 300000)')
+    aux_params.add_argument('--point-max-zoom', type=int, help='Maximum zoom of the molecule PMTiles built with --pmtiles-ficture2 (run_cartload2 default: 18)')
     aux_params.add_argument('--preserve-point-density-thres', type=int, help='Tippecanoe point-density preservation threshold')
     aux_params.add_argument('--sge-scale', type=int, help='Scale factor from input coordinates to output pixels')
     aux_params.add_argument('--pmtiles-pmpoint', action='store_true', default=False, help='Use pmpoint/MLT instead of tippecanoe for point PMTiles')
@@ -82,11 +80,10 @@ def parse_arguments(_args):
     aux_params.add_argument('--umap-min-zoom', type=int, help='Minimum zoom for UMAP PMTiles')
     aux_params.add_argument('--umap-max-zoom', type=int, help='Maximum zoom for UMAP PMTiles')
     aux_params.add_argument('--skip-umap', action='store_true', default=False, help='Skip UMAP PMTiles')
+    aux_params.add_argument('--skip-umap-png', action='store_true', default=False, help='Package no UMAP figure (.umap.png, .umap.single.prob.png), shared or per sample, even when the analysis made them (forwarded to run_cartload2)')
     aux_params.add_argument('--skip-raster', action='store_true', default=False, help='Skip raster image generation')
     aux_params.add_argument('--tmp-dir', type=str, help='Temporary directory')
     aux_params.add_argument('--keep-intermediate-files', action='store_true', default=False, help='Keep intermediate files')
-    aux_params.add_argument('--transparent-below', type=int, help='Transparent below this pixel value')
-    aux_params.add_argument('--transparent-above', type=int, help='Transparent above this pixel value')
 
     env_params = parser.add_argument_group("Env Parameters")
     env_params.add_argument('--gzip', type=str, help='Path to gzip-compatible binary')
@@ -122,6 +119,15 @@ def build_multi_catalog(mm, args, manifest, cells_manifests, samples, multi_id):
         return (f'python3 -c "from cartloader.utils.cartload_helper import copy_rgb_tsv; '
                 f"copy_rgb_tsv('{s}', '{d}', restart=True)\"")
 
+    def umap_png_of(u):
+        # the figure of a manifest UMAP entry, or None when it was not made or is skipped here
+        return None if args.skip_umap_png else u.get("png")
+    def umap_entry(u, oid):
+        e = {"pmtiles": f"{oid}-umap.pmtiles", "tsv": f"{oid}-umap.tsv.gz"}
+        if umap_png_of(u):
+            e["png"] = f"{oid}-umap.png"
+        return e
+
     def umap_cmds(src_tsv_rel, src_png_rel, oid):
         tip = args.tippecanoe or f"{repo_dir}/submodules/tippecanoe/tippecanoe"
         ndjson = os.path.join(args.tmp_dir, f"{oid}-umap.ndjson")
@@ -129,7 +135,7 @@ def build_multi_catalog(mm, args, manifest, cells_manifests, samples, multi_id):
         out_pmt = os.path.join(root, f"{oid}-umap.pmtiles")
         return [
             cp(src_tsv_rel, f"{oid}-umap.tsv.gz"),
-            cp(src_png_rel, f"{oid}-umap.png"),
+        ] + ([cp(src_png_rel, f"{oid}-umap.png")] if src_png_rel else []) + [
             render_umap_cmd(out_tsv, ndjson,
                             args.umap_colname_factor or "topK",
                             args.umap_colname_x or "UMAP1",
@@ -155,9 +161,8 @@ def build_multi_catalog(mm, args, manifest, cells_manifests, samples, multi_id):
                  "de": f"{oid}-de.tsv", "info": f"{oid}-info.tsv"}
         u = tp.get("umap")
         if u:
-            cmds += umap_cmds(u["tsv"], u["png"], oid)
-            entry["umap"] = {"pmtiles": f"{oid}-umap.pmtiles", "png": f"{oid}-umap.png",
-                             "tsv": f"{oid}-umap.tsv.gz"}
+            cmds += umap_cmds(u["tsv"], umap_png_of(u), oid)
+            entry["umap"] = umap_entry(u, oid)
         flag = os.path.join(root, f"{oid}.shared.done")
         cmds.append(f"touch {flag}")
         mm.add_target(flag, [os.path.join(fic, tp["model_path"])], cmds)
@@ -184,9 +189,8 @@ def build_multi_catalog(mm, args, manifest, cells_manifests, samples, multi_id):
             cmds.append(cp(csh["shared_cluster_info"], f"{oid}-info.tsv")); entry["info"] = f"{oid}-info.tsv"
         um = csh.get("manifolds", {}).get("umap")
         if um:
-            cmds += umap_cmds(um["tsv"], um["png"], oid)
-            entry["umap"] = {"pmtiles": f"{oid}-umap.pmtiles", "png": f"{oid}-umap.png",
-                             "tsv": f"{oid}-umap.tsv.gz"}
+            cmds += umap_cmds(um["tsv"], umap_png_of(um), oid)
+            entry["umap"] = umap_entry(um, oid)
         if "shared_cluster_model_heatmap_pdf" in csh:
             cmds.append(cp(csh["shared_cluster_model_heatmap_pdf"], f"{oid}-heatmap.pdf"))
             cmds.append(cp(csh["shared_cluster_model_heatmap_tsv"], f"{oid}-heatmap.tsv"))

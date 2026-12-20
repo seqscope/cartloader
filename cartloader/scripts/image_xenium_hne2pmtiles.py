@@ -14,7 +14,7 @@ def parse_arguments(_args):
     """
     repo_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-    parser = argparse.ArgumentParser(prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}", description="""
+    parser = argparse.ArgumentParser(prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}", description="""
                                     Convert Xenium H&E image to PMTiles format based on the alignment information using affine transformation.
                                      """)
 
@@ -38,19 +38,19 @@ def parse_arguments(_args):
     key_params.add_argument('--gdal-only', action='store_true', default=False, help='If set, only run gdal_translate to convert a georeferenced GeoTIFF to PMTileswithout using geotiff2pmtiles')
     
     env_params = parser.add_argument_group("Env Parameters", "Environment parameters, e.g., tools.")
-    env_params.add_argument('--pmtiles', type=str, default=f"{repo_dir}/submodules/pmtiles/pmtiles", help='Path to pmtiles binary from go-pmtiles (default: pmtiles)')
+    env_params.add_argument('--pmtiles', type=str, default=f"{repo_dir}/submodules/pmtiles/pmtiles", help='Path to pmtiles binary from go-pmtiles (default: <cartloader_dir>/submodules/pmtiles/pmtiles)')
     env_params.add_argument('--gdal_translate', type=str, default=f"gdal_translate", help='Path to gdal_translate binary (default: gdal_translate)')
     env_params.add_argument('--gdalwarp', type=str, default=f"gdalwarp", help='Path to gdalwarp binary (default: gdalwarp)')
     env_params.add_argument('--gdaladdo', type=str, default=f"gdaladdo", help='Path to gdaladdo binary (default: gdaladdo)')
     env_params.add_argument('--gdalinfo', type=str, default=f"gdalinfo", help='Path to gdalinfo binary (default: gdalinfo)')
-    env_params.add_argument('--geotiff2pmtiles', type=str, default=f"{repo_dir}/submodules/geotiff2pmtiles/geotiff2pmtiles", help='Path to geotiff2pmtiles binary (default: geotiff2pmtiles)')
+    env_params.add_argument('--geotiff2pmtiles', type=str, default=f"{repo_dir}/submodules/geotiff2pmtiles/geotiff2pmtiles", help='Path to geotiff2pmtiles binary (default: <cartloader_dir>/submodules/geotiff2pmtiles/geotiff2pmtiles)')
 #    env_params.add_argument('--vips', type=str, default=f"vips", help='Path to vips binary (default: vips)')
 
     aux_params = parser.add_argument_group("Auxiliary Parameters")    
     aux_params.add_argument('--log', action='store_true', default=False)
     aux_params.add_argument('--log-suffix', type=str, default=".log")
     aux_params.add_argument('--min-zoom', type=int, default=6, help='Minimum zoom level for PMTiles (default: 6)')
-    aux_params.add_argument('--max-zoom', type=int, help='Maximum zoom level for PMTiles (default: 20)')
+    aux_params.add_argument('--max-zoom', type=int, help='Maximum zoom level for PMTiles (default: chosen by geotiff2pmtiles from the image resolution)')
     aux_params.add_argument('--tile-format', type=str, default='png', choices=['png', 'webp'], help='Tile image format for PMTiles (default: png)')
 
     if len(_args) == 0:

@@ -1,7 +1,7 @@
 import sys, os, argparse, gzip, logging,  inspect, json, subprocess
 import pandas as pd
 from cartloader.utils.minimake import minimake
-from cartloader.utils.utils import cmd_separator, scheck_app, add_param_to_cmd, read_minmax, write_dict_to_file, load_file_to_dict, execute_makefile
+from cartloader.utils.utils import cmd_separator, scheck_app, add_param_to_cmd, read_minmax, execute_makefile
 from cartloader.utils.sge_helper import aux_sge_args, input_by_platform, update_csvformat_by_platform
 from cartloader.scripts.feature_filtering import filter_feature_by_type
 
@@ -11,7 +11,7 @@ def parse_arguments(_args):
 
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
-        prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",
+        prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",
         description=(
             "Standardize spatial transcriptomics inputs into SGE TSV outputs. "
             "Platform Supports: 10x Visium HD, SeqScope, 10x Xenium, BGI Stereo-seq, CosMx SMI, Vizgen MERSCOPE, Pixel-seq, Nova-ST, and a generic CSV/TSV option. "
@@ -31,10 +31,9 @@ def parse_arguments(_args):
     inout_params = parser.add_argument_group("Input/Output Parameters", "Input/output paths and core settings.")
     inout_params.add_argument('--platform', type=str, choices=["10x_visium_hd", "seqscope", "illumina", "10x_xenium", "bgi_stereoseq", "cosmx_smi", "vizgen_merscope", "pixel_seq", "nova_st", "generic"], required=True, help='Input platform. Use "generic" for CSV/TSV from unsupported or custom sources')
     # - input
-    inout_params.add_argument('--in-json', type=str, default=None, help='Path to input manifest JSON. If set, omits --in-parquet/--in-csv/--pos-parquet/--scale-json (platform: 10x_xenium, 10x_visium_hd)')
     inout_params.add_argument('--in-mex', type=str, default=os.getcwd(), help='Path to input MEX directory (platform: 10x Visium HD, SeqScope, Illumina; default: current working directory)') # 10x_visium_hd, seqscope, illumina
-    inout_params.add_argument('--in-csv', type=str, default=None, help='Path to input CSV/TSV (platform: 10x Xenium, BGI Stereo-seq, CosMx SMI, Vizgen MERSCOPE, Pixel-seq, Nova-ST, SeqScope). For SeqScope this is the raw per-molecule TSV (#lane/tile/X/Y/gene_id/gene/gn/...) and selects the TSV route instead of --in-mex')
-    inout_params.add_argument('--in-parquet', type=str, default=None, help='Path to input transcript parquet (platform: 10x Xenium)') 
+    inout_params.add_argument('--in-csv', type=str, default=None, help='Path to input CSV/TSV (platform: 10x Xenium, BGI Stereo-seq, CosMx SMI, Vizgen MERSCOPE, Pixel-seq, Nova-ST, generic (tab-separated by default), SeqScope). For SeqScope this is the raw per-molecule TSV (#lane/tile/X/Y/gene_id/gene/gn/...) and selects the TSV route instead of --in-mex')
+    inout_params.add_argument('--in-parquet', type=str, default=None, help='Path to input transcript parquet (platform: 10x Xenium only; for other platforms convert it first with cartloader parquet_to_csv_rapid and pass --in-csv ... --csv-delim ,)')
     # - additional pos
     inout_params.add_argument('--pos-parquet', type=str, default=None, help='Path to input position parquet providing spatial coordinates (platform: 10x Visium HD; typical: tissue_positions.parquet)') # 10x_visium_hd
     # - scaling
@@ -45,7 +44,6 @@ def parse_arguments(_args):
     inout_params.add_argument('--out-transcript', type=str, default="transcripts.unsorted.tsv.gz", help='File name of output transcript-indexed SGE TSV under --out-dir (default: transcripts.unsorted.tsv.gz)')
     inout_params.add_argument('--out-feature', type=str, default="feature.clean.tsv.gz", help='File name of output compressed per-gene UMI count TSV under --out-dir (default: feature.clean.tsv.gz)')
     inout_params.add_argument('--out-minmax', type=str, default="coordinate_minmax.tsv", help='File name of output coordinate min/max TSV under --out-dir (default: coordinate_minmax.tsv)')
-    inout_params.add_argument('--out-json',  type=str, default=None, help='Path to output JSON manifest of SGE paths (default: <out-dir>/sge_assets.json)')
     inout_params.add_argument('--use-parquet-tools', action='store_true', help='Use parquet-tools instead of polars/pigz for parquet to csv conversion (default: False). parquet-tools may be slower for large files.')
 
     # AUX input MEX params
@@ -61,8 +59,8 @@ def parse_arguments(_args):
     aux_in_mex_params.add_argument('--icol-bcd-y', type=int, default=7, help='1-based column index of y coordinate in --mex-bcd (platform: SeqScope; default: 7, Illumina: 2)')
     aux_in_mex_params.add_argument('--bcd-delim', type=str, default=None, help='Delimiter used to split the barcode into spatial coordinates (platform: Illumina; default: ":")')
     aux_in_mex_params.add_argument('--pos-colname-barcode', type=str, default='barcode', help='Column name for barcode in --pos-parquet (platform: 10x Visium HD; default: barcode)')
-    aux_in_mex_params.add_argument('--pos-colname-x', type=str, default='pxl_col_in_fullres', help='Column name for X coordinates in --pos-parquet (platform: 10x Visium HD; default: pxl_row_in_fullres)')
-    aux_in_mex_params.add_argument('--pos-colname-y', type=str, default='pxl_row_in_fullres', help='Column name for Y coordinates in --pos-parquet (platform: 10x Visium HD; default: pxl_col_in_fullres)')
+    aux_in_mex_params.add_argument('--pos-colname-x', type=str, default='pxl_col_in_fullres', help='Column name for X coordinates in --pos-parquet (platform: 10x Visium HD; default: pxl_col_in_fullres)')
+    aux_in_mex_params.add_argument('--pos-colname-y', type=str, default='pxl_row_in_fullres', help='Column name for Y coordinates in --pos-parquet (platform: 10x Visium HD; default: pxl_row_in_fullres)')
     aux_in_mex_params.add_argument('--pos-delim', type=str, default=',', help='Delimiter in --pos-parquet (platform: 10x Visium HD; default: ",")')
     #aux_in_mex_params.add_argument('--print-feature-id', action='store_true', help='Print feature ID in the output')
     aux_in_mex_params.add_argument('--allow-duplicate-gene-names', action='store_true', help='Allow duplicate gene names in the output')
@@ -71,13 +69,14 @@ def parse_arguments(_args):
     # AUX input csv params
     aux_in_csv_params = parser.add_argument_group("IN-CSV Auxiliary Parameters", "CSV/TSV inputs for Xenium/Stereo-seq/CosMx/MERSCOPE/Pixel-seq/Nova-ST")
     aux_in_csv_params.add_argument('--csv-comment', action='store_true', help="Enable to skip lines starts with # in the CSV file (default: False for 10x_xenium, bgi_stereoseq, cosmx_smi, vizgen_merscope, and pixel_seq, True for nova_st)")
-    aux_in_csv_params.add_argument('--csv-delim', type=str, default=None, help='Delimiter in --in-csv (default: "," for 10x_xenium, cosmx_smi, and vizgen_merscope, "\\t" for bgi_stereoseq, pixel_seq, and nova_st) ')
-    aux_in_csv_params.add_argument('--csv-colname-x', type=str, default=None, help='Column name for X coordinates in --in-csv (default: x_location for 10x_xenium, x for bgi_stereoseq, x_local_px for cosmx_smi, global_x for vizgen_merscope, xcoord for pixel_seq, x for nova_st)')
-    aux_in_csv_params.add_argument('--csv-colname-y', type=str, default=None, help='Column name for Y coordinates in --in-csv (default: y_location for 10x_xenium, y for bgi_stereoseq, y_local_px for cosmx_smi, global_y for vizgen_merscope, ycoord for pixel_seq, y for nova_st)')
+    aux_in_csv_params.add_argument('--csv-delim', type=str, default=None, help='Delimiter in --in-csv (default: "," for 10x_xenium, cosmx_smi, and vizgen_merscope, "\\t" for bgi_stereoseq, pixel_seq, nova_st, seqscope, and generic)')
+    aux_in_csv_params.add_argument('--csv-colname-x', type=str, default=None, help='Column name for X coordinates in --in-csv (default: x_location for 10x_xenium, x for bgi_stereoseq, x_global_px for cosmx_smi, global_x for vizgen_merscope, xcoord for pixel_seq, x for nova_st)')
+    aux_in_csv_params.add_argument('--csv-colname-y', type=str, default=None, help='Column name for Y coordinates in --in-csv (default: y_location for 10x_xenium, y for bgi_stereoseq, y_global_px for cosmx_smi, global_y for vizgen_merscope, ycoord for pixel_seq, y for nova_st)')
     aux_in_csv_params.add_argument('--csv-colname-count', type=str, default=None, help='Column name for expression count in --in-csv. If not provided, a count of 1 will be added for a feature in a pixel (default: ExonCount for bgi_stereoseq, MIDCount for nova_st, None for the rest platforms).')
     aux_in_csv_params.add_argument('--csv-colname-feature-name', type=str, default=None, help='Column name for gene name in --in-csv (default: feature_name for 10x_xenium, geneName for bgi_stereoseq, target for cosmx_smi, gene for vizgen_merscope, geneName for pixel_seq, geneID for nova_st)')
     # aux_in_csv_params.add_argument('--csv-colname-feature-id', type=str, default=None, help='Column name for gene id')
     aux_in_csv_params.add_argument('--csv-colnames-others', nargs='*', default=[], help='Columns names to keep in --in-csv (e.g., cell_id, overlaps_nucleus)')
+    aux_in_csv_params.add_argument('--csv-colnames-str', nargs='*', default=[], help='Column names in --in-csv to read as text rather than numbers, so that IDs keep their exact form (e.g. a numeric cell_id with missing values stays 17, not 17.0)')
     aux_in_csv_params.add_argument('--csv-colnames-positive', nargs='*', default=[], help='Column names in --in-csv whose value must be strictly positive; rows with a zero, negative or non-numeric value in any of them are discarded as malformed (default: "lane tile X Y" for seqscope, none for the rest). The columns are not carried into the output')
     aux_in_csv_params.add_argument('--csv-colname-phredscore', type=str, default=None, help='Column name for Phred-scaled quality value in --in-csv. This is also named as Q-Score, which estimates the probability of incorrect call (default: qv for 10x_xenium and None for the rest platforms)') # qv
     aux_in_csv_params.add_argument('--min-phred-score', type=float, default=None, help='Phred-scaled quality score cutoff (default: 20 for 10x_xenium and None for the rest platforms).')
@@ -97,7 +96,7 @@ def parse_arguments(_args):
     # AUX gene-filtering params
     aux_ftrfilter_params = parser.add_argument_group("Feature Filtering Parameters")
     aux_ftrfilter_params.add_argument('--include-feature-regex', type=str, default=None, help='A regex pattern of feature/gene names to be included')
-    aux_ftrfilter_params.add_argument('--exclude-feature-regex', type=str, default=None, help='A regex pattern of feature/gene names to be excluded (default: "^(BLANK_|Blank-|DeprecatedCodeword_|NegCon|UnassignedCodeword_)" for 10_xenium, None for the rest). Pass "" to filter nothing, including on platforms that have a default.')
+    aux_ftrfilter_params.add_argument('--exclude-feature-regex', type=str, default=None, help='A regex pattern of feature/gene names to be excluded (default: "^(BLANK|Blank-|Deprecated|Intergenic|NegCon|Unassigned)" for 10x_xenium, None for the rest). Pass "" to filter nothing, including on platforms that have a default.')
     aux_ftrfilter_params.add_argument('--include-feature-list', type=str, default=None, help='Path to a file listing the feature/gene names (one per line) to be included')
     aux_ftrfilter_params.add_argument('--exclude-feature-list', type=str, default=None, help='Path to a file listing the feature/gene names (one per line) to be excluded')
 
@@ -251,6 +250,8 @@ def convert_visiumhd(cmds, args):
                     f"--colnames-count {args.colname_count}" if args.colname_count else ""])
     aux_argset = set(item for lst in [aux_sge_args["out"], aux_sge_args["inftr"], aux_sge_args["inmtx"], aux_sge_args["inpos"], aux_sge_args["spatula"], aux_sge_args["ftrname"]] for item in lst)
     cmd = add_param_to_cmd(cmd, args, aux_argset)
+    if args.precision_um == 0:  # add_param_to_cmd drops a zero value
+        cmd += " --precision-um 0"
     cmd = add_mexparam_to_cmd(cmd, args, mexarg_mapping)
     cmds.append(cmd)
     cmds.append(f"rm {tmp_parquet}")
@@ -272,6 +273,8 @@ def convert_seqscope(cmds, args):
                 f"--colnames-count {args.colname_count}" if args.colname_count else ""])
     aux_argset = set(item for lst in [aux_sge_args["out"], aux_sge_args["inftr"], aux_sge_args["inbcd"], aux_sge_args["inmtx"], aux_sge_args["ftrname"]] for item in lst)
     cmd = add_param_to_cmd(cmd, args, aux_argset)
+    if args.precision_um == 0:  # add_param_to_cmd drops a zero value
+        cmd += " --precision-um 0"
     cmd = add_mexparam_to_cmd(cmd, args, mexarg_mapping)
     cmds.append(cmd)
     # * drop mismatches if --keep-mismatches is not enabled
@@ -337,6 +340,8 @@ def convert_tsv(cmds, args):
                                       ] for item in lst)
     #aux_argset.add('print_removed_transcripts')
     cmd = add_param_to_cmd(cmd, args, aux_argset)
+    if args.precision_um == 0:  # add_param_to_cmd drops a zero value
+        cmd += " --precision-um 0"
     # append to cmds
     cmds.append(cmd)
     cmds.append(f"{args.gzip} -c '{args.out_dir}/{transcript_tsv}' > '{args.out_dir}/{args.out_transcript}'")
@@ -447,30 +452,11 @@ def sge_convert(_args):
     scheck_app(args.gzip)
 
     # input
-    if args.in_json is not None:
-        assert os.path.exists(args.in_json), f"File not found: {args.in_json} (--in-json)"
-
-        print(f"Reading inputs from manifest: {args.in_json}")        
-        raw_data = load_file_to_dict(args.in_json)
-        raw_sge = raw_data.get("SGE", raw_data) # use raw_data as default to support the flat dict build in the old scripts
-        if args.platform == "10x_xenium":
-            raw_tx = raw_sge["TRANSCRIPT"]
-            if raw_tx.endswith("parquet"):
-                args.in_parquet = raw_tx
-                print(f"Resolved transcript source: --in-parquet {args.in_parquet}")
-            elif raw_tx.endswith("csv.gz") or raw_tx.endswith("tsv.gz") or raw_tx.endswith("tsv") or raw_tx.endswith("csv"):
-                args.in_csv = raw_tx
-                print(f"Resolved transcript source: --in-csv {args.in_csv}")
-        elif args.platform == "10x_visium_hd":
-            args.in_mex = raw_sge.get("TRANSCRIPT_MEX", None)
-            print(f"Resolved input: --in-mex {args.in_mex}")
-            args.pos_parquet = raw_sge.get("POSITION", None)
-            print(f"Resolved input: --pos-parquet {args.pos_parquet}")
-            args.scale_json = raw_sge.get("SCALE", None)
-            print(f"Resolved input: --scale-json {args.scale_json}")
-            args.scale_xy = 2.0
-    
     in_raw_filelist=input_by_platform(args)
+    if args.in_parquet is not None and args.platform != "10x_xenium":
+        sys.exit(f"ERROR: --in-parquet is supported only for --platform 10x_xenium. Convert it first "
+                 f"(cartloader parquet_to_csv_rapid --in-parquet {args.in_parquet} --out-csv-gz Y.csv.gz) "
+                 f"and pass --in-csv Y.csv.gz --csv-delim ,")
 
     # output
     os.makedirs(args.out_dir, exist_ok=True)
@@ -484,9 +470,6 @@ def sge_convert(_args):
     filtered_feature_f = os.path.join(args.out_dir, f"{args.out_filtered_prefix}.feature.lenient.tsv.gz")
     filtered_minmax_f = os.path.join(args.out_dir, f"{args.out_filtered_prefix}.coordinate_minmax.tsv")
     filtered_xy_f = os.path.join(args.out_dir, f"{args.out_filtered_prefix}.{args.out_xy}")
-
-    if args.out_json is None:
-        args.out_json = os.path.join(args.out_dir, "sge_assets.json")
 
     # params
     if args.platform == "10x_xenium":
@@ -579,14 +562,6 @@ def sge_convert(_args):
     cmds.append(f"[ -f {out_transcript_f} ] && [ -f {out_feature_f} ] && [ -f {out_minmax_f} ] && touch {sge_convert_flag}")
     mm.add_target(sge_convert_flag, in_raw_filelist, cmds)
 
-    # original assets (will be updated if density filtering is enabled)
-    sge_assets={
-        "transcript": out_transcript_f,
-        "feature": out_feature_f,
-        "minmax": out_minmax_f,
-        "density_filtering": False
-    }
-
     if args.sge_visual:
         mm = sge_visual(mm, 
                         out_transcript_f,
@@ -599,10 +574,6 @@ def sge_convert(_args):
             out_xyn_f= os.path.join(args.out_dir, args.out_northup_tif)
             mm = sge_visual_northup(mm, out_xy_f, out_xyn_f, out_minmax_f, [sge_convert_flag],
                                   srs=args.srs, resample=args.resample, gdalwarp=args.gdalwarp, gdal_translate=args.gdal_translate)
-        sge_assets["visual"]={
-            "png": out_xyn_f if args.north_up else out_xy_f,
-            "northup": args.north_up
-        }
 
     # filtering
     if args.filter_by_density:
@@ -627,11 +598,6 @@ def sge_convert(_args):
             "polygon_min_size": args.polygon_min_size,
         }
         mm = sge_density_filtering(mm, sge_filtering_dict)
-    
-        sge_assets["transcript"] = filtered_transcript_f
-        sge_assets["feature"] = filtered_feature_f
-        sge_assets["minmax"] = filtered_minmax_f
-        sge_assets["density_filtering"] = True
 
         if args.sge_visual:
             mm = sge_visual(mm, 
@@ -646,11 +612,6 @@ def sge_convert(_args):
                 mm = sge_visual_northup(mm, filtered_xy_f, filtered_xyn_f, filtered_minmax_f, [sge_filtered_flag],
                                         srs=args.srs, resample=args.resample, gdalwarp=args.gdalwarp, gdal_translate=args.gdal_translate)
 
-            sge_assets["visual"]={
-                "png": filtered_xyn_f if args.north_up else filtered_xy_f,
-                "northup": args.north_up
-            } 
-
     # write makefile
     if len(mm.targets) == 0:
         raise ValueError("There is no target to run. Please make sure that at least one run option was turned on")
@@ -659,9 +620,6 @@ def sge_convert(_args):
     make_f = os.path.join(args.out_dir, args.makefn)
     mm.write_makefile(make_f)
 
-    # write down a json file when execute
-    write_dict_to_file(sge_assets, args.out_json, check_equal=True)
-    
     execute_makefile(make_f, dry_run=args.dry_run, restart=args.restart, n_jobs=args.n_jobs)
 
 if __name__ == "__main__":

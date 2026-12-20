@@ -23,7 +23,7 @@ aux_sge_args = {
     ],
     "incsv": [
         'csv_comment', 'csv_delim', 'csv_colname_x', 'csv_colname_y', 'csv_colname_feature_name',
-        'csv_colname_count',  'csv_colnames_others', 'csv_colnames_positive', # 'csv_colname_feature_id',
+        'csv_colname_count',  'csv_colnames_others', 'csv_colnames_positive', 'csv_colnames_str', # 'csv_colname_feature_id',
         'csv_colname_phredscore', 'min_phred_score' #, 'add_molecule_id'
     ],
     "spatula": [
@@ -81,11 +81,6 @@ def input_by_platform(args):
 
     return input_files
 
-
-def create_minmax(cmds, args):
-    minmax_cmd = f"""{args.gzip} -cd {args.out_dir}/{args.out_transcript} | awk 'BEGIN{{FS=OFS="\\t"}} NR==1{{for(i=1;i<=NF;i++){{if($i=="X")x=i;if($i=="Y")y=i}}print $x,$y;next}}{{print $x,$y}}' | awk -F'\\t' ' BEGIN {{ min1 = "undef"; max1 = "undef"; min2 = "undef"; max2 = "undef"; }} {{ if (NR == 2 || $1 < min1) min1 = $1; if (NR == 2 || $1 > max1) max1 = $1; if (NR == 2 || $2 < min2) min2 = $2; if (NR == 2 || $2 > max2) max2 = $2; }} END {{ print "xmin\\t", min1; print "xmax\\t", max1; print "ymin\\t", min2; print "ymax\\t", max2; }}' > {args.out_dir}/{args.out_minmax}"""
-    cmds.append(minmax_cmd)
-    return cmds
 
 def update_csvformat_by_platform(args):
     platform_mappings = {

@@ -5,7 +5,7 @@
 `sge_orientate` rotates and flips an SGE to match the desired image orientation.
 
 !!! tip "Not part of `run_together`"
-    [`run_together`](./run_together.md) does not reorient the SGE; [`sge_stitch`](./sge_stitch.md) calls `sge_orientate` for tiles that need it. Use this page to reorient an SGE directly in step-by-step or custom workflows.
+    [`run_together`](./run_together.md) does not reorient the SGE; [`sge_stitch`](./sge_stitch.md) calls `sge_orientate` for tiles that need it. Use it to reorient an SGE before `run_together`.
 
 ---
 ## Requirements

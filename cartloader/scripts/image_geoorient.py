@@ -12,7 +12,7 @@ from cartloader.utils.orient_helper import update_orient
 
 def parse_arguments(_args):
     parser = argparse.ArgumentParser(
-        prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",
+        prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",
         description="Apply georeferencing and/or orientation (rotate/flip) to raster images using minimake-backed stages.",
     )
 
@@ -36,7 +36,7 @@ def parse_arguments(_args):
     inout_params.add_argument('--out-prefix', type=str, required=True, help='Prefix for outputs written by each stage')
 
     georef_params = parser.add_argument_group("Georeference Parameters")
-    georef_params.add_argument('--georef-pixel-tsv', type=str, default=None, help='Bounds from *.pixel.sorted.tsv.gz (see run_ficture)')
+    georef_params.add_argument('--georef-pixel-tsv', type=str, default=None, help='Bounds from *.pixel.sorted.tsv.gz (from FICTURE, run_ficture2_multi)')
     georef_params.add_argument('--georef-bounds-tsv', type=str, default=None, help='Bounds TSV with single line: <ulx>,<uly>,<lrx>,<lry>')
     georef_params.add_argument('--georef-bounds', type=str, default=None, help='Bounds string: "<ulx>,<uly>,<lrx>,<lry>"')
     georef_params.add_argument('--georef-detect', type=str, default=None, help='Auto-detect bounds (currently supports "ome")')

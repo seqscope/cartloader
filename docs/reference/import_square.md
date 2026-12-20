@@ -1,11 +1,27 @@
 # Square Analysis Import
 
-!!! tip "Usually run for you"
-    [`run_together`](./run_together.md) calls `import_visiumhd_square` for the Visium HD square-bin analyses (e.g., 8 µm and 16 µm) found under each sample's Space Ranger output. This page is for importing square bins directly, step by step.
+!!! tip "Run by `run_together`"
+    [`run_together`](./run_together.md) calls `import_visiumhd_square` in its `images` stage for the Visium HD square-bin analyses (8 µm and 16 µm) found under each sample's Space Ranger output. See [How `run_together` runs this command](#how-run_together-runs-this-command).
 
 ## Overview
 
-`import_visiumhd_square` packages one bin size of Space Ranger square-bin analysis outputs (positions, clusters, DE, and UMAP) into a square-polygon PMTiles layer and a square assets JSON for [`run_cartload2 --square-assets`](./run_cartload2.md), and can append the layer to an existing `catalog.yaml`.
+`import_visiumhd_square` packages one bin size of Space Ranger square-bin analysis outputs (positions, clusters, DE, and UMAP) into a square-polygon PMTiles layer and a square assets JSON, and can append the layer to an existing `catalog.yaml` (`--update-catalog`).
+
+Visium HD measures expression in a grid of 2 µm squares. Space Ranger also sums them into larger squares (8 µm and 16 µm) and clusters those. This command adds such a clustered grid to the package as one layer, so that you can compare the Space Ranger clusters with the FICTURE factors and the cell layers.
+
+---
+## How `run_together` runs this command
+
+With `--platform 10x_visium_hd`, the profile lists two square-bin layers. For each sample, `run_together` imports each one whose directory exists under `--in-dir`:
+
+| Directory under `--in-dir` | Layer id | Command options |
+|---|---|---|
+| `binned_outputs/square_008um` | `spaceranger-sq008` | `--in-dir <in-dir>/binned_outputs/square_008um --outprefix <package dir>/spaceranger-sq008 --bin-size 8 --update-catalog` |
+| `binned_outputs/square_016um` | `spaceranger-sq016` | `--in-dir <in-dir>/binned_outputs/square_016um --outprefix <package dir>/spaceranger-sq016 --bin-size 16 --update-catalog` |
+
+`<package dir>` is the sample's directory under `<out-dir>/cartl/`. A missing directory is skipped with a note. Other bin sizes can be listed in the `squares` block of a `--config` file (entries with `subdir`, `bin_size` and `suffix`, the layer id); the list replaces the profile's.
+
+Every other option keeps its default and is **not settable from `run_together`**. The files inside each directory must follow the standard Space Ranger layout listed under [Requirements](#requirements): if the directory exists but a required file is missing, the command stops with an error and the `images` stage fails.
 
 ---
 ## Requirements
@@ -29,39 +45,26 @@ Converts one bin size into PMTiles (each bin drawn as a `--bin-size` µm square 
 ---
 ## Example Usage
 
-=== "JSON mode (auto paths)"
-    ```bash
-    cartloader import_visiumhd_square \
-      --in-json /path/to/space_ranger_assets.json \
-      --bin-size 8 \
-      --outprefix /path/to/cartload2/spaceranger-sq008 \
-      --threads 8
-    ```
+```bash
+cartloader import_visiumhd_square \
+  --in-dir /path/to/space_ranger_output/binned_outputs/square_008um \
+  --bin-size 8 \
+  --outprefix /path/to/out/spaceranger-sq008 \
+  --threads 8
+```
 
-    Reads the `GRID_<bin-size>um` section of a [`load_space_ranger`](./visiumhd_addon.md) manifest (`POSITION`, `CLUSTER`, `DE`, `UMAP_PROJ`, `GRID_FEATURE_MEX`, `SCALE`).
-
-=== "Manual mode (explicit files)"
-    ```bash
-    cartloader import_visiumhd_square \
-      --in-dir /path/to/space_ranger_output/binned_outputs/square_008um \
-      --bin-size 8 \
-      --outprefix /path/to/cartload2/spaceranger-sq008 \
-      --threads 8
-    ```
-
-    File locations default to the layout of one `square_<NNN>um` directory; override `--parquet`, `--csv-clust`, `--csv-diffexp`, `--csv-umap`, `--mex-dir`, or `--scale-json` as needed.
+File locations default to the layout of one `square_<NNN>um` directory; override `--parquet`, `--csv-clust`, `--csv-diffexp`, `--csv-umap`, `--mex-dir`, or `--scale-json` as needed.
 
 ---
 ## Parameters
 
 ### Input/Output
-- `--in-json` (str): Space Ranger assets JSON (from `load_space_ranger`); mutually exclusive with `--in-dir`.
 - `--outprefix` (str, required): Output prefix for generated files.
 - `--bin-size` (int, required): Bin size in µm (e.g., 8 or 16).
 - `--id`, `--name` (str): Asset ID and display name (default: basename of `--outprefix`).
 
-### Manual Inputs (relative to `--in-dir`)
-- `--in-dir` (str): Square-bin output directory for manual mode.
+### Inputs (relative to `--in-dir`)
+- `--in-dir` (str, required): Square-bin output directory (one `square_<NNN>um` directory).
 - `--parquet` (str): Positions Parquet (default: `spatial/tissue_positions.parquet`).
 - `--csv-clust` (str): Cluster CSV (default: `analysis/clustering/gene_expression_graphclust/clusters.csv`).
 - `--csv-diffexp` (str): DE CSV, used with `--skip-mex-diffexp` (default: `analysis/diffexp/gene_expression_graphclust/differential_expression.csv`).
@@ -127,6 +130,11 @@ Written next to `--outprefix`:
 - `<outprefix>-bulk-de.tsv`: Cluster DE table.
 - `<outprefix>-pseudobulk.tsv.gz` and `<outprefix>-info.tsv`: Cluster pseudobulk and factor info (when regenerated).
 - `<outprefix>-umap.tsv.gz`, `<outprefix>-umap.pmtiles`, `<outprefix>.umap.png`, `<outprefix>.umap.single.binary.png`: UMAP outputs.
-- `<outprefix>_assets.json`: Square asset entry for `run_cartload2 --square-assets`.
+- `<outprefix>_assets.json`: Square asset entry. No packaging command reads it; `--update-catalog` adds the layer to the catalog.
 
 Intermediate files (`.parquet.csv.gz`, `.geojson`, `-clust.tsv.gz`, `.sptsv.*`) are removed unless `--keep-intermediate-files`.
+
+!!! info "Related guides"
+    - A full Visium HD example: [Visium HD Full Run](../vignettes/pipelines/visiumhd.md).
+    - The layers in a result: [Understanding Your Results](../vignettes/results.md).
+    - A failed `images` stage: [Troubleshooting](../faq/troubleshooting.md).

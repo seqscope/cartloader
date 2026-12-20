@@ -14,7 +14,7 @@ def custom_log(message):
 
 def parse_arguments(_args):
     parser = argparse.ArgumentParser(
-        prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",
+        prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",
         description="Convert a cell-by-gene matrix CSV (e.g. MERSCOPE cell_by_gene.csv) into "
                     "10x-style MEX files (barcodes/features/matrix). Each row is one cell "
                     "(first column = cell id / barcode), each remaining column a feature. "

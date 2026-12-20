@@ -506,12 +506,6 @@ def _parse_int_csv(value):
     return [int(x) for x in value.split(",")] if value else []
 
 
-def _fit_widths(args, train_width):
-    if hasattr(args, "fit_width") and getattr(args, "fit_width") is not None:
-        return _parse_int_csv(getattr(args, "fit_width"))
-    return [train_width]
-
-
 def define_lda_runs(
     args,
     *,
@@ -566,12 +560,9 @@ def define_lda_runs(
     return train_params
 
 
-def define_training_runs(args, **kwargs):
-    return define_lda_runs(args, **kwargs)
-
 def define_decode_runs(args, **kwargs):
     decode_runs = []
-    train_params = define_training_runs(args, **kwargs)
+    train_params = define_lda_runs(args, **kwargs)
     for train_param in train_params:
         model_type = train_param["model_type"]
         train_width = train_param["train_width"]
@@ -579,7 +570,7 @@ def define_decode_runs(args, **kwargs):
         model_id = train_param["model_id"]
         model_prefix = os.path.join(args.out_dir, model_id)
         model_path = f"{model_prefix}.model.tsv"
-        fit_widths = _fit_widths(args, train_width)
+        fit_widths = [train_width]
         for fit_width in fit_widths:
             #decode_id = f"{model_id}_p{fit_width}_a{args.anchor_res}"
             decode_id = f"{model_id}_pixel"
@@ -616,12 +607,14 @@ def add_umap_targets(
     color_map,
     out_prefix,
     subtitle,
-    threads=None
+    threads=None,
+    skip_png=False
 ):
     """Add Makefile targets for UMAP generation and visualization for a model.
 
     `threads` is forwarded to create_umap.r (--threads); when None the R script's
-    own default applies.
+    own default applies. With `skip_png` only the UMAP table is built: neither the
+    scatter (.umap.png) nor the per-factor grid (.umap.single.prob.png) is drawn.
     """
     umap_tsv = f"{out_prefix}.umap.tsv.gz"
     umap_png = f"{out_prefix}.umap.png"
@@ -635,6 +628,8 @@ def add_umap_targets(
     ] + ([f"--threads {threads}"] if threads else []))
     _append_with_tmpdir(cmds, f"{out_prefix}_create_umap", cmd)
     mm.add_target(umap_tsv, [f"{out_prefix}.done", color_map], cmds)
+    if skip_png:
+        return
 
     cmds = cmd_separator([], f"UMAP Visualization for ID: {subtitle}...")
     cmd = " ".join([
@@ -660,7 +655,19 @@ def add_umap_targets(
     mm.add_target(umap_single_prob_png, [f"{out_prefix}.done", color_map, umap_tsv], cmds)
 
 ## transform FICTURE parameters to FACTOR assets (new standard)
-def ficture2_params_to_factor_assets(params, skip_raster=False, cell_params = None):
+def _umap_asset(src, prefix, skip_png=False):
+    """Catalog entry of one UMAP. The figures are listed only when the manifest entry
+    `src` names them (an analysis run with --skip-umap-png names none) and `skip_png`
+    is not set."""
+    asset = {"tsv": prefix + "-umap.tsv.gz", "pmtiles": prefix + "-umap.pmtiles"}
+    if not skip_png:
+        if src.get("png"):
+            asset["png"] = prefix + ".umap.png"
+        if src.get("ind_png"):
+            asset["ind_png"] = prefix + ".umap.single.prob.png"
+    return asset
+
+def ficture2_params_to_factor_assets(params, skip_raster=False, cell_params = None, skip_umap_png=False):
     ## model_id
     ## proj_params -> proj_id
     ## proj_params -> decode_params -> decode_id
@@ -757,26 +764,11 @@ def ficture2_params_to_factor_assets(params, skip_raster=False, cell_params = No
         if umap_params:
             if is_multi_sample:
                 # Sample-specific UMAP
-                out_asset["umap"] = {
-                    "tsv": model_id + suffix_umap_tsv,
-                    "pmtiles": model_id + suffix_umap_pmtiles,
-                    "png": model_id + suffix_umap_png,
-                    "ind_png": model_id + suffix_umap_ind_png,
-                }
+                out_asset["umap"] = _umap_asset(umap_params.get("sample") or {}, model_id, skip_umap_png)
                 # Shared UMAP
-                out_asset["shared_umap"] = {
-                    "tsv": model_id + "-shared" + suffix_umap_tsv,
-                    "pmtiles": model_id + "-shared" + suffix_umap_pmtiles,
-                    "png": model_id + "-shared" + suffix_umap_png,
-                    "ind_png": model_id + "-shared" + suffix_umap_ind_png,
-                }
+                out_asset["shared_umap"] = _umap_asset(umap_params.get("shared") or {}, model_id + "-shared", skip_umap_png)
             else:
-                out_asset["umap"] = {
-                    "tsv": model_id + suffix_umap_tsv,
-                    "pmtiles": model_id + suffix_umap_pmtiles,
-                    "png": model_id + suffix_umap_png,
-                    "ind_png": model_id + suffix_umap_ind_png,
-                }
+                out_asset["umap"] = _umap_asset(umap_params.get("sample") or umap_params, model_id, skip_umap_png)
         # append
         out_assets.append(out_asset)
 
@@ -823,11 +815,7 @@ def ficture2_params_to_factor_assets(params, skip_raster=False, cell_params = No
                 }
             }
             if "sample" in model_manifolds and "umap" in model_manifolds["sample"]:
-                out_asset["umap"] = {
-                    "tsv": model_id + suffix_umap_tsv,
-                    "pmtiles": model_id + suffix_umap_pmtiles,
-                    "png": model_id + suffix_umap_png,
-                }
+                out_asset["umap"] = _umap_asset(model_manifolds["sample"]["umap"], model_id, skip_umap_png)
             if cell_param.get("analysis_type") == "multi-sample":
                 out_asset["analysis_type"] = "multi-sample"
                 out_asset["shared_de"] = model_id + "-shared" + suffix_de
@@ -836,11 +824,7 @@ def ficture2_params_to_factor_assets(params, skip_raster=False, cell_params = No
                 out_asset["shared_heatmap_pdf"] = model_id + "-shared" + suffix_heatmap_pdf
                 out_asset["shared_heatmap_tsv"] = model_id + "-shared" + suffix_heatmap_tsv
                 if "shared" in model_manifolds and "umap" in model_manifolds["shared"]:
-                    out_asset["shared_umap"] = {
-                        "tsv": model_id + "-shared" + suffix_umap_tsv,
-                        "pmtiles": model_id + "-shared" + suffix_umap_pmtiles,
-                        "png": model_id + "-shared" + suffix_umap_png,
-                    }
+                    out_asset["shared_umap"] = _umap_asset(model_manifolds["shared"]["umap"], model_id + "-shared", skip_umap_png)
             out_assets.append(out_asset)
     return out_assets
 

@@ -22,7 +22,7 @@ def parse_arguments(_args):
     Parse command-line arguments.
     """
     parser = argparse.ArgumentParser(
-        prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",
+        prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",
         description="Perform Leiden Clustering on LDA fit results",
     )
 

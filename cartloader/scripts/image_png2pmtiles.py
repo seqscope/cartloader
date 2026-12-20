@@ -11,7 +11,7 @@ def parse_arguments(_args):
     """
     repo_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-    parser = argparse.ArgumentParser(prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}", description="""
+    parser = argparse.ArgumentParser(prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}", description="""
                                     Converts a TIF or PNG image to PMTiles by first generating MBTiles and then converting to PMTiles. 
                                     Supports optional georeferencing, rotation, and flipping of the input image.
                                      """)
@@ -35,7 +35,7 @@ def parse_arguments(_args):
     inout_params.add_argument('--out-prefix', type=str, help='Prefix for naming the output files.')
 
     key_params = parser.add_argument_group("Key parameters")
-    key_params.add_argument('--georef-pixel-tsv', type=str, default=None, help='If --georeference is required, use the *.pixel.sorted.tsv.gz from run_ficture to provide georeferenced bounds.')
+    key_params.add_argument('--georef-pixel-tsv', type=str, default=None, help='If --georeference is required, use the *.pixel.sorted.tsv.gz from FICTURE (run_ficture2_multi) to provide georeferenced bounds.')
     key_params.add_argument('--georef-bounds-tsv', type=str, default=None, help='If --georeference is required, provide the bounds via a tsv file. This TSV should include 1 line with <ulx>,<uly>,<lrx>,<lry> ')
     key_params.add_argument('--georef-bounds', type=str, default=None, help='If --georeference is required, provide the bounds in the format of "<ulx>,<uly>,<lrx>,<lry>", which represents upper-left X, upper-left Y, lower-right X, lower-right Y.')
     key_params.add_argument('--georef-detect', type=str, default=None, help='If --georeference is required, detect the bounds from the image metadata. Supported formats: "ome" (read PhysicalSizeX/Y from the OME-XML), "gtiff" (the input already carries the intended geotransform but no CRS, e.g. an upstream-registered H&E TIF: keep its corner coordinates untouched and only assign --srs, which the tilers need to resolve a zoom range)')
@@ -53,15 +53,15 @@ def parse_arguments(_args):
     #key_params.add_argument('--remove-intermediate-files', action='store_true', default=False, help='If set, remove intermediate files (e.g., .mbtiles) after generating the final output.')
     
     env_params = parser.add_argument_group("Env Parameters", "Environment parameters, e.g., tools.")
-    env_params.add_argument('--pmtiles', type=str, default=f"{repo_dir}/submodules/pmtiles/pmtiles", help='Path to pmtiles binary from go-pmtiles (default: pmtiles)')
+    env_params.add_argument('--pmtiles', type=str, default=f"{repo_dir}/submodules/pmtiles/pmtiles", help='Path to pmtiles binary from go-pmtiles (default: <cartloader_dir>/submodules/pmtiles/pmtiles)')
     env_params.add_argument('--gdal_translate', type=str, default=f"gdal_translate", help='Path to gdal_translate binary (default: gdal_translate)')
     env_params.add_argument('--gdaladdo', type=str, default=f"gdaladdo", help='Path to gdaladdo binar (default: gdaladdo)')
     env_params.add_argument('--gdalinfo', type=str, default=f"gdalinfo", help='Path to gdalinfo binary (default: gdalinfo)')
-    env_params.add_argument('--geotiff2pmtiles', type=str, default=f"{repo_dir}/submodules/geotiff2pmtiles/geotiff2pmtiles", help='Path to geotiff2pmtiles binary (default: geotiff2pmtiles)')
+    env_params.add_argument('--geotiff2pmtiles', type=str, default=f"{repo_dir}/submodules/geotiff2pmtiles/geotiff2pmtiles", help='Path to geotiff2pmtiles binary (default: <cartloader_dir>/submodules/geotiff2pmtiles/geotiff2pmtiles)')
 
     aux_params = parser.add_argument_group("Auxiliary parameters")
     aux_params.add_argument('--min-zoom', type=int, default=6, help='Minimum zoom level for PMTiles (default: 6)')
-    aux_params.add_argument('--max-zoom', type=int, help='Maximum zoom level for PMTiles (default: 20)')
+    aux_params.add_argument('--max-zoom', type=int, help='Maximum zoom level for PMTiles (default: chosen by geotiff2pmtiles from the image resolution)')
     aux_params.add_argument('--tile-format', type=str, default='png', choices=['png', 'webp'], help='Tile image format for PMTiles (default: png)')
     aux_params.add_argument('--rescale', type=str, default=None, choices=['auto', 'linear', 'log', 'none'],
                             help='Rescale mode passed to geotiff2pmtiles (--method geotiff2pmtiles). Needed for '

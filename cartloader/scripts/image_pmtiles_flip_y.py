@@ -8,7 +8,7 @@ RASTER_FORMATS = {2: "PNG", 3: "JPEG", 4: "WEBP"}
 
 
 def parse_arguments(_args):
-    parser = argparse.ArgumentParser(prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}",
+    parser = argparse.ArgumentParser(prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}",
                                      description="""
                                      Flip the sign of the y coordinate of a raster PMTiles (y -> -y), i.e. mirror it
                                      about y = 0. Use it for an image built with the GeoTIFF 'north-up' convention

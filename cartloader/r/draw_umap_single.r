@@ -66,6 +66,8 @@ plotgrp$add_argument("--outlier-sd-remove", type = "double", default = 3,
                     help = "Once outliers are detected, every point beyond this many SDs is dropped, so the panels are sized to the main body (default: 3)")
 plotgrp$add_argument("--outlier-max-frac", type = "double", default = 0.01,
                     help = "Failsafe: if more than this fraction of points lies beyond --outlier-sd-detect, they are treated as real structure rather than outliers and every point is rendered (default: 0.01)")
+plotgrp$add_argument("--max-background-points", type = "double", default = 2e7,
+                    help = "Cap on the grey background points summed over all panels (default: 2e7). Each panel's background is a random sample of the points, of size this value divided by the number of panels, when there are more points than that; the points of a panel's own factor are always all drawn. Without a cap, points x panels rows can pass R's 2^31 limit and crash")
 plotgrp$add_argument("--max-megapixels", type = "double", default = 700,
                     help = "Last resort: an image larger than this many megapixels is rendered at a lower DPI (default: 700, just under the ~716 Mpx at which the PNG device's RGB buffer reaches 2^31 bytes and fails)")
 
@@ -202,48 +204,43 @@ if (pcol %in% names(plot_dt)) {
   dt_core[, prob := NA_real_]
 }
 
-# Expand rows per facet level efficiently
-make_panels_dt <- function() {
-  dt <- rbindlist(lapply(ordered_levels, function(lbl) {
-    tmp <- copy(dt_core)
-    tmp[, panel_factor := lbl]
-    tmp[, is_highlight := topf == lbl]
-    tmp[, prob_value := ifelse(is_highlight, prob, NA_real_)]
-    tmp
-  }), use.names = TRUE)
-  # Ensure facet order follows numeric interpretation when applicable
-  dt[, panel_factor := factor(panel_factor, levels = ordered_levels)]
-  dt
+## Panel data. Every panel shows all points in grey with its own factor's points on top.
+## The grey background is ONE table without the facet column, which ggplot repeats in every
+## panel, and the highlighted points are one row per point (each belongs to one panel).
+## Repeating the full table per panel instead costs points x panels rows: with millions of
+## points and a couple of hundred factors that passes R's 2^31 row limit and crashes ggplot
+## (segfault), so the background is also capped at --max-background-points rows in total.
+n_levels <- length(ordered_levels)
+bg_per_panel <- max(1, floor(args$max_background_points / n_levels))
+if (nrow(dt_core) > bg_per_panel) {
+  log_message(sprintf("Grey background: a random %d of %d points per panel (%d panels, --max-background-points %.0f); every point is still drawn in its own factor's panel",
+                      bg_per_panel, nrow(dt_core), n_levels, args$max_background_points))
+  set.seed(1)
+  dt_bg <- dt_core[sort(sample.int(nrow(dt_core), bg_per_panel)), .(x, y)]
+} else {
+  dt_bg <- dt_core[, .(x, y)]
 }
+dt_hl <- dt_core[topf %in% ordered_levels]
+dt_hl[, panel_factor := factor(topf, levels = ordered_levels)]
 
 if (args$mode %in% c("binary", "both")) {
-  if (!exists("plot_prep")) {
-    # In case mode was changed programmatically; ensure palette exists
-    cmap_dt <- load_colormap(
-      cmap_path = args$cmap,
-      name_col  = args$cmap_colname_factor,
-      hex_col   = args$cmap_colname_hex,
-      default_cmap_path = default_cmap
-    )
-    plot_prep <- prepare_plot_data(
-      plot_dt,
-      factor_col    = args$tsv_colname_factor,
-      cmap_dt       = cmap_dt,
-      color_column  = "color_key",
-      missing_colour= args$missing_colour
-    )
-  }
   palette <- plot_prep$color_values
-  dt_panels <- make_panels_dt()
-  # Assign per-point color (highlight vs background)
-  dt_panels[, highlight_col := palette[as.character(panel_factor)]]
-  dt_panels[is.na(highlight_col), highlight_col := args$missing_colour]
-  dt_panels[, color_hex := ifelse(is_highlight, highlight_col, args$missing_colour)]
+  dt_hl[, color_hex := palette[as.character(panel_factor)]]
+  dt_hl[is.na(color_hex), color_hex := args$missing_colour]
 
-  p_bin <- ggplot2::ggplot(dt_panels, ggplot2::aes(x = x, y = y, color = color_hex)) +
-    ggplot2::geom_point(size = 0.25, alpha = 0.7, shape = 16) +
+  p_bin <- ggplot2::ggplot() +
+    ggplot2::geom_point(
+      data = dt_bg,
+      ggplot2::aes(x = x, y = y),
+      color = args$missing_colour, size = 0.25, alpha = 0.7, shape = 16
+    ) +
+    ggplot2::geom_point(
+      data = dt_hl,
+      ggplot2::aes(x = x, y = y, color = color_hex),
+      size = 0.25, alpha = 0.7, shape = 16
+    ) +
     ggplot2::scale_color_identity() +
-    ggplot2::facet_wrap(~ panel_factor, ncol = grid_ncol) +
+    ggplot2::facet_wrap(~ panel_factor, ncol = grid_ncol, drop = FALSE) +
     ggplot2::coord_equal() +
     theme_00(base_size = 11) +
     ggplot2::labs(title = "UMAP", subtitle = args$subtitle, x = xcol, y = ycol) +
@@ -270,21 +267,20 @@ if (args$mode %in% c("prob", "both")) {
   if (!pcol %in% names(plot_dt)) {
     stop(sprintf("Required probability column '%s' is missing for prob mode.", pcol))
   }
-  dt_panels <- make_panels_dt()
 
   p_prob <- ggplot2::ggplot() +
     ggplot2::geom_point(
-      data = dt_panels,
+      data = dt_bg,
       ggplot2::aes(x = x, y = y),
       color = args$missing_colour, size = 0.25, alpha = 0.15, shape = 16
     ) +
     ggplot2::geom_point(
-      data = dt_panels[is_highlight == TRUE],
-      ggplot2::aes(x = x, y = y, color = prob_value),
+      data = dt_hl,
+      ggplot2::aes(x = x, y = y, color = prob),
       size = 0.35, alpha = 0.9, shape = 16
     ) +
     ggplot2::scale_color_viridis_c(option = args$prob_palette, limits = c(0, 1), oob = scales::squish) +
-    ggplot2::facet_wrap(~ panel_factor, ncol = grid_ncol) +
+    ggplot2::facet_wrap(~ panel_factor, ncol = grid_ncol, drop = FALSE) +
     ggplot2::coord_equal() +
     theme_00(base_size = 11) +
     ggplot2::labs(title = "UMAP", subtitle = args$subtitle, x = xcol, y = ycol, color = "Prob") +

@@ -8,7 +8,7 @@ from cartloader.utils.image_helper import check_north_up
 
 def parse_arguments(_args):
     """Parse command-line arguments."""
-    parser = argparse.ArgumentParser(prog=f"cartloader {inspect.getframeinfo(inspect.currentframe()).function}", 
+    parser = argparse.ArgumentParser(prog=f"cartloader {os.path.splitext(os.path.basename(__file__))[0]}", 
                                     description="""
                                     Create a north-up tif from the input SGE file. 
                                     Input: can be provided by 1) provide input png file with minmax file, or 2) provide input tif file that is already georeferenced
