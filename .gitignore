@@ -165,3 +165,4 @@ tmp/
 tmp/*
 .claude
 .claude/*
+submodules/bin/

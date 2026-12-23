@@ -1,0 +1,94 @@
+{
+  "name": "genes-all",
+  "description": "Molecules of xenium-human-kidney-igan-bull2024-20261208-cellfit-rep1",
+  "format": "pbf",
+  "type": "overlay",
+  "version": "1.0.0",
+  "vector_layers": [
+    {"id": "molecules", "minzoom": 10, "maxzoom": 18,
+     "fields": {
+       "gene": "String", "count": "Number", "cell_id": "String",
+       "z": "Number", "overlaps_nucleus": "Number", "nucleus_distance": "Number",
+       "t12-f12-pixel_K1": "Number", "t12-f12-pixel_P1": "Number", "t12-f12-pixel_K2": "Number", "t12-f12-pixel_P2": "Number", "t12-f12-pixel_K3": "Number", "t12-f12-pixel_P3": "Number",
+       "t12-f24-pixel_K1": "Number", "t12-f24-pixel_P1": "Number", "t12-f24-pixel_K2": "Number", "t12-f24-pixel_P2": "Number", "t12-f24-pixel_K3": "Number", "t12-f24-pixel_P3": "Number",
+       "t12-f48-pixel_K1": "Number", "t12-f48-pixel_P1": "Number", "t12-f48-pixel_K2": "Number", "t12-f48-pixel_P2": "Number", "t12-f48-pixel_K3": "Number", "t12-f48-pixel_P3": "Number",
+       "cartloader_K1": "Number", "cartloader_P1": "Number", "cartloader_K2": "Number", "cartloader_P2": "Number", "cartloader_K3": "Number", "cartloader_P3": "Number",
+       "xeniumranger_K1": "Number", "xeniumranger_P1": "Number", "xeniumranger_K2": "Number", "xeniumranger_P2": "Number", "xeniumranger_K3": "Number", "xeniumranger_P3": "Number"
+     }}
+  ],
+  "csdf": {
+    "csdf_version": "1.0.0",
+    "layer_type": "molecule",
+    "conforms_to": ["molecule/1", "canonical/1", "mvt/1"],
+    "asset_id": "genes-all",
+    "dataset_id": "xenium-human-kidney-igan-bull2024-20261208-cellfit-rep1",
+    "generator": {"name": "punkst", "version": "0.0.0"},
+    "coordinate_system": {
+      "name": "micron", "kind": "physical", "unit": "micrometer", "axes": ["x", "y"], "y_direction": "down",
+      "wire": {"crs": "EPSG:3857", "earth_radius_m": 6378137,
+               "mapping": {"type": "scale-offset", "scale": [1.0, 1.0], "offset": [0.0, 0.0]}}
+    },
+    "bounds": [4.7, 6.3, 1835.0, 7952.0],
+    "tile": {"type": "mvt", "minzoom": 10, "maxzoom": 18},
+    "tile_layer": "molecules",
+    "geometry": "Point",
+    "tile_feature_count": 3266118,
+    "encoding": {"extent": 4096, "quantum_um": 0.037323},
+    "id": {"kind": "none"},
+    "record_type": "molecule",
+    "bin_um": null,
+    "jitter_um": null,
+    "columns": [
+      {"name": "gene", "role": "feature_name", "type": "string", "nullable": false, "unit": null,
+       "description": "Feature name; key of the features table",
+       "references": {"asset": "features", "column": "name"}},
+      {"name": "count", "role": "count", "type": "int32", "nullable": false, "unit": "1",
+       "description": "Molecules represented by this record"},
+      {"name": "cell_id", "role": "cell_id", "type": "string", "nullable": true, "unit": null,
+       "absent_means": "unassigned",
+       "description": "Cell the molecule is assigned to",
+       "references": {"segmentation": "xeniumranger"}},
+      {"name": "z", "role": "z", "type": "int32", "nullable": true, "unit": "micrometer", "scale": 0.1, "offset": 0,
+       "description": "Height above the focal reference (source column z_location)"},
+      {"name": "overlaps_nucleus", "role": "extra", "type": "uint8", "nullable": true, "unit": null,
+       "description": "1 if the molecule lies over a nucleus (source column)"},
+      {"name": "nucleus_distance", "role": "extra", "type": "int32", "nullable": true, "unit": "micrometer", "scale": 0.1, "offset": 0,
+       "description": "Distance to the nearest nucleus (source column)"}
+    ],
+    "column_families": [
+      {"family": "label_rank", "model_layer":"t12-f12-pixel", "model": "t12-f12", "k": 12, "top_k": 3,
+       "index": {"name_pattern": "t12-f12-pixel_K{rank}", "type": "int32"},
+       "probability": {"name_pattern": "t12-f12-pixel_P{rank}", "type": "uint8", "scale": 0.00392156862745098},
+       "p_compaction": null},
+      {"family": "label_rank", "model_layer":"t12-f24-pixel", "model": "t12-f24", "k": 24, "top_k": 3,
+       "index": {"name_pattern": "t12-f24-pixel_K{rank}", "type": "int32"},
+       "probability": {"name_pattern": "t12-f24-pixel_P{rank}", "type": "uint8", "scale": 0.00392156862745098},
+       "p_compaction": null},
+      {"family": "label_rank", "model_layer":"t12-f48-pixel", "model": "t12-f48", "k": 48, "top_k": 3,
+       "index": {"name_pattern": "t12-f48-pixel_K{rank}", "type": "int32"},
+       "probability": {"name_pattern": "t12-f48-pixel_P{rank}", "type": "uint8", "scale": 0.00392156862745098},
+       "p_compaction": null},
+      {"family": "label_rank", "model_layer":"cartloader", "model": "cartloader", "k": 27, "top_k": 3,
+       "index": {"name_pattern": "cartloader_K{rank}", "type": "int32"},
+       "probability": {"name_pattern": "cartloader_P{rank}", "type": "uint8", "scale": 0.00392156862745098},
+       "p_compaction": null},
+      {"family": "label_rank", "model_layer":"xeniumranger", "model": "xeniumranger", "k": 24, "top_k": 3,
+       "index": {"name_pattern": "xeniumranger_K{rank}", "type": "int32"},
+       "probability": {"name_pattern": "xeniumranger_P{rank}", "type": "uint8", "scale": 0.00392156862745098},
+       "p_compaction": null}
+    ],
+    "lod": {
+      "method": "random-priority",
+      "nested": true,
+      "complete_from_zoom": 18,
+      "cap": {"type": "bytes", "value": 1000000},
+      "per_zoom": [
+        {"z": 10, "tile_features":17048, "fraction": 0.0052},
+        {"z": 12, "tile_features":17048, "fraction": 0.0052},
+        {"z": 14, "tile_features":70316, "fraction": 0.0215},
+        {"z": 18, "tile_features":3266118, "fraction": 1.0}
+      ],
+      "provenance": "counted"
+    }
+  }
+}
