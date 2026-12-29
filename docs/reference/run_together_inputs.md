@@ -468,10 +468,39 @@ Each entry is either de-novo or a projection:
 | `mode` | `train` (default) or `project`. |
 | `width`, `n_factor` | Comma lists; de-novo trains every combination. On a projection, `n_factor` only informs which model is the default for cell analyses (largest wins). |
 | `model` | Projection: path to the trained `*.model.tsv`. |
+| `model_id` | De-novo, with a single `width` and `n_factor`: the model's name in place of `t<width>_f<n_factor>`. |
+| `cooc_init` | De-novo: which models start from molecule co-occurrence; see [below](#cooc-init). |
+| `cooc_graph`, `cooc_pixel_size` | How `cooc_init` pairs molecules: `"delaunay"` (default), `"knn"`, or `"pixel"` with a pixel size in µm. The Visium HD profile sets `"pixel"` and `2`. |
 | `min_ct_per_feature_hexagon`, `min_ct_per_unit_hexagon`, `min_ct_per_unit_train`, `decode_scale` | Per-analysis `run_ficture2_multi` parameters. |
 | `alias` | A factor-label file copied beside the factor as `<id>-alias.tsv` (`_` → `-` in the id) and recorded under the factor's `alias` key. The entry's `id` must be the catalog's factor id, so this is for projection entries; the file is copied as given. |
 
 `ficture_defaults` (e.g. `decode_scale`, `min_ct_per_feature_hexagon`, `min_ct_per_unit_hexagon`, `min_ct_per_unit_train`) apply to **every** analysis, including projections; per-entry keys win. `cell_defaults` does the same for `cell_analyses` entries (`min_ct_per_unit_cell`, `min_ct_per_feature_cell_sample`).
+
+#### Choosing the starting model: `cooc_init` { #cooc-init }
+
+By default every model is trained from a random start. `cooc_init` makes a model start from [molecule co-occurrence](./run_ficture2_multi.md#cooc-init) instead. Its value is `true` (all models), `false` (none), or a list of model ids:
+
+```jsonc
+{
+  "ficture_defaults": { "cooc_init": true },            // every training entry ...
+  "ficture": [
+    { "id": "denovo", "cooc_init": ["t12_f24", "t12_f48"] },   // ... but here only these two, not t12_f12
+    { "id": "wide", "mode": "train", "width": "24", "n_factor": "12,24" },                      // both, from the default
+    { "id": "wider", "mode": "train", "width": "36", "n_factor": "12", "cooc_init": false }     // random start
+  ]
+}
+```
+
+An entry's own `cooc_init` wins over `--cooc-init`, which wins over `ficture_defaults`. A model id that the run does not train is an error.
+
+To train the same width and factor count both ways, give one of the two its own `model_id`; otherwise both would be named `t12_f24`, which is an error:
+
+```json
+{ "ficture": [
+    { "id": "cooc", "mode": "train", "width": "12", "n_factor": "24",
+      "model_id": "t12_f24_cooc", "cooc_init": true }
+] }
+```
 
 A `ficture` entry has no `extra_flags`: `run_ficture2_multi` options other than those in the table above are not settable from `run_together` (see [Not settable from run_together](./run_together.md#not-settable-from-run_together)).
 

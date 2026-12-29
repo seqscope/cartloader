@@ -477,8 +477,8 @@ def build_projection_analyses(project_dirs, width):
 def resolved_models(analyses):
     """Return (list of {model_id, n_factor, width}, default_model_id).
 
-    A de-novo entry with widths W and factors F expands to model ids t{w}_f{f};
-    a projection entry contributes its own id. `width` is the hexagon width (um) the
+    A de-novo entry with widths W and factors F expands to model ids t{w}_f{f} (or its
+    `model_id`, for an entry training a single model); a projection entry contributes its own id. `width` is the hexagon width (um) the
     model's pixels are decoded at.
     """
     models = []
@@ -493,9 +493,86 @@ def resolved_models(analyses):
             factors = str(a["n_factor"]).split(",")
             for w in widths:
                 for nf in factors:
-                    models.append({"model_id": f"t{w}_f{nf}", "n_factor": int(nf), "width": w})
+                    models.append({"model_id": a.get("model_id") or f"t{w}_f{nf}", "n_factor": int(nf), "width": w})
     default = max(models, key=lambda m: m["n_factor"])["model_id"] if models else None
     return models, default
+
+
+# How a model trained with cooc_init pairs nearby molecules (`cooc_graph`), as accepted by
+# run_ficture2_multi --cooc-graph; "pixel" also needs `cooc_pixel_size`.
+COOC_GRAPHS = ("delaunay", "knn", "pixel")
+
+
+def cooc_init_choice(value, where):
+    """Normalize a `cooc_init` value to True (all models), False (none), or a list of model
+    ids. Accepted: true/false, "all", and model ids as a list or a comma-separated string."""
+    if value is None or isinstance(value, bool):
+        return bool(value)
+    ids = value.split(",") if isinstance(value, str) else value
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        sys.exit(f"ERROR: cooc_init ({where}) must be true, false, or model ids such as "
+                 f"[\"t12_f24\", \"t12_f48\"]; got {value!r}.")
+    ids = [i.strip() for i in ids if i.strip()]
+    return True if ids == ["all"] else ids
+
+
+def resolve_cooc_init(analyses, run_wide, from_cli):
+    """Decide which models start their LDA training from punkst cooc-init, and set each
+    training entry's `cooc_init` to its list of them.
+
+    `run_wide` is ficture_defaults.cooc_init (or --cooc-init, `from_cli`), which covers the
+    models of every training entry; a `cooc_init` of an entry's own replaces it there. A
+    model id that names nothing is an error, as the model meant would silently get a random
+    start. So is a model id trained by two entries: they would overwrite each other."""
+    where = "--cooc-init" if from_cli else "ficture_defaults"
+    run_wide = cooc_init_choice(run_wide, where)
+    trained = {}    # model id -> entry id
+    for a in analyses:
+        eid = a.get("id", "?")
+        if a.get("mode", "train") != "train":
+            if a.get("cooc_init"):
+                sys.exit(f"ERROR: ficture entry '{eid}' sets cooc_init, but it trains no model "
+                         f"(mode '{a['mode']}'); cooc_init is the starting point of a training.")
+            continue
+        if a.get("model_id") is not None:
+            a["model_id"] = str(a["model_id"])
+        ids = [m["model_id"] for m in resolved_models([a])[0]]
+        if a.get("model_id") and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", a["model_id"]):
+            sys.exit(f"ERROR: model_id {a['model_id']!r} of ficture entry '{eid}' may hold letters, "
+                     f"digits, '_', '-' and '.' only.")
+        if a.get("model_id") and len(ids) > 1:
+            sys.exit(f"ERROR: ficture entry '{eid}' sets model_id '{a['model_id']}' but trains "
+                     f"{len(ids)} models; model_id needs a single width and n_factor.")
+        own = "cooc_init" in a
+        choice = cooc_init_choice(a["cooc_init"], f"ficture entry '{eid}'") if own else run_wide
+        if own and isinstance(choice, list) and set(choice) - set(ids):
+            sys.exit(f"ERROR: cooc_init of ficture entry '{eid}' names "
+                     f"{', '.join(i for i in choice if i not in ids)}, which it does not train. "
+                     f"Its models: {', '.join(ids)}.")
+        a["cooc_init"] = [i for i in ids if choice is True or (choice and i in choice)]
+        for i in ids:
+            if i in trained and any(e["cooc_init"] or e.get("model_id") for e in (a, trained[i])):
+                sys.exit(f"ERROR: ficture entries '{trained[i].get('id', '?')}' and '{eid}' both train a "
+                         f"model named {i}, so one would overwrite the other. Give one of them its own "
+                         f"\"model_id\" (with a single width and n_factor), for example to compare a "
+                         f"cooc_init model with a random start.")
+            trained.setdefault(i, a)
+        if a["cooc_init"]:
+            graph, size = a.get("cooc_graph"), a.get("cooc_pixel_size")
+            if graph is not None and graph not in COOC_GRAPHS:
+                sys.exit(f"ERROR: cooc_graph of ficture entry '{eid}' must be one of "
+                         f"{', '.join(COOC_GRAPHS)}; got {graph!r}.")
+            if graph == "pixel" and (isinstance(size, bool) or not isinstance(size, (int, float)) or size <= 0):
+                sys.exit(f"ERROR: cooc_graph \"pixel\" (ficture entry '{eid}') needs cooc_pixel_size, the "
+                         f"pixel side length in um (a positive number); got {size!r}.")
+    if run_wide and not trained:
+        msg = "sets the starting point of models trained from scratch, and this run trains none"
+        if from_cli:
+            sys.exit(f"ERROR: --cooc-init {msg}.")
+        print(f"WARNING: ficture_defaults.cooc_init {msg}; not used.", file=sys.stderr)
+    elif isinstance(run_wide, list) and set(run_wide) - set(trained):
+        sys.exit(f"ERROR: cooc_init ({where}) names {', '.join(i for i in run_wide if i not in trained)}, "
+                 f"which this run does not train. Its models: {', '.join(trained)}.")
 
 
 # ---------------------------------------------------------------------------
@@ -886,6 +963,11 @@ def build_config(args):
         fd["min_ct_per_unit_train"] = args.min_ct_per_unit_train
     if args.min_ct_per_feature_hexagon is not None:
         fd["min_ct_per_feature_hexagon"] = args.min_ct_per_feature_hexagon
+    # which models start from punkst cooc-init; kept out of ficture_defaults so that an
+    # entry's own cooc_init can be told from the run-wide one (see resolve_cooc_init)
+    cooc_run_wide = fd.pop("cooc_init", None)
+    if args.cooc_init is not None:
+        cooc_run_wide = args.cooc_init
     # per-cell count thresholds (applied by the cell analyses after feature filtering)
     cd = prof.setdefault("cell_defaults", {})
     if args.min_ct_per_unit_cell is not None:
@@ -1086,6 +1168,7 @@ def build_config(args):
 
     # Apply ficture_defaults / cell_defaults to every analysis (per-entry keys win).
     prof["ficture"] = [deep_merge(prof["ficture_defaults"], a) for a in prof["ficture"]]
+    resolve_cooc_init(prof["ficture"], cooc_run_wide, args.cooc_init is not None)
     prof["cell_analyses"] = [deep_merge(prof["cell_defaults"], ca) for ca in prof["cell_analyses"]]
 
     # Ready-made --list-* files (see explicit_lists). A run-wide default comes from the
@@ -2221,6 +2304,14 @@ def cmd_ficture_analysis(a, in_list, fic_dir, cfg):
         parts += [f"--pretrained-model {a['model']}", f"--model-id {a['id']}"]
     else:
         parts.append(f"--n-factor {a['n_factor']}")
+        if a.get("model_id"):
+            parts.append(f"--model-id {a['model_id']}")
+        if a["cooc_init"]:
+            parts.append(f"--cooc-init {','.join(a['cooc_init'])}")
+            if a.get("cooc_graph"):
+                parts.append(f"--cooc-graph {a['cooc_graph']}")
+            if a.get("cooc_graph") == "pixel":
+                parts.append(f"--cooc-pixel-size {a['cooc_pixel_size']}")
     if a.get("min_ct_per_unit_hexagon") is not None:
         parts.append(f"--min-ct-per-unit-hexagon {a['min_ct_per_unit_hexagon']}")
     if a.get("min_ct_per_unit_train") is not None:
@@ -4232,6 +4323,12 @@ def parse_arguments(_args):
     f = p.add_argument_group("FICTURE mode (choose one; default de-novo from the profile)")
     f.add_argument("--width", type=str, help="De-novo: hexagon width(s) in um (comma-separated)")
     f.add_argument("--n-factor", type=str, help="De-novo: factor count(s) (comma-separated)")
+    f.add_argument("--cooc-init", nargs="?", const="all", default=None, metavar="MODEL_ID[,MODEL_ID...]",
+                   help="De-novo: start the LDA training from a model built from the co-occurrence of nearby "
+                        "molecules (punkst cooc-init) instead of a random one. Alone, it applies to every "
+                        "model trained; with a comma-separated list of model ids (e.g. t12_f24,t12_f48), to "
+                        "those only. Config equivalent: \"cooc_init\" in ficture_defaults or in a ficture "
+                        "entry (true, false, or a list of model ids); an entry's own value wins.")
     f.add_argument("--project-models", type=str, help="Projection-only: existing FICTURE dir(s) (comma-separated), "
                                                       "each the fic/ directory of an earlier run_together output (or that "
                                                       "output directory). Reads its ficture.multi.params.json (else "

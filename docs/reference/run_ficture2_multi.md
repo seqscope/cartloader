@@ -113,6 +113,19 @@ With a [feature filter](#feature-filters) or a positive `--min-ct-per-feature-he
 
 Trains a Latent Dirichlet Allocation model on the joint hexagons for each (`--width`, `--n-factor`) pair. The model is named `t{width}_f{n_factor}` (for example `t12_f24`: 12 µm hexagons, 24 factors). It then writes the factor colour map, a differential-expression table (which genes are enriched in each factor) and a factor report. With `--pretrained-model`, an existing model is projected onto the joint hexagons instead (or used as the starting point of training with `--retrain`).
 
+#### Starting from molecule co-occurrence (`--cooc-init`) { #cooc-init }
+
+LDA training starts from a random model by default. With `--cooc-init`, it starts instead from a model built by `punkst cooc-init`, which looks at which genes occur next to each other in the tiled molecules, before any hexagon is made. `punkst` describes the method as experimental: it does not always do better than a random start.
+
+- **Which models**: `--cooc-init` alone applies to every model trained; `--cooc-init t12_f24,t12_f48` to those only.
+- **How molecules are paired**: by default through a graph of neighboring molecules, which suits single-molecule platforms (Xenium, CosMx, MERSCOPE). On platforms that capture many molecules at each spot, use `--cooc-graph pixel --cooc-pixel-size <µm>`; the Visium HD profile of `run_together` sets this with 2 µm.
+- **Genes**: only the genes the model is trained on, i.e. the [selected features](#feature-filters) that are in the joint hexagon file.
+- **Several samples**: molecules are paired within a sample, never across samples, and all samples together give one starting model, in which each sample weighs as much as it has molecules. `punkst cooc-init` reads a single input, so the tiled molecules of all samples are first copied into one temporary file under `--tmp-dir`; each model being built needs free disk space for one such copy. With a single sample, nothing is copied.
+- **punkst version**: `punkst` must have the `cooc-init` command; the stage stops at once if it does not.
+- **Counts**: the transcripts must have no rows with count 0, which stop `cooc-init` (`Expected a positive integer molecule count`). `sge_convert` drops such rows; only transcripts prepared elsewhere can have them.
+
+Switching `--cooc-init` on or off for an existing model trains that model again and redoes this stage's outputs made from it (projections, UMAPs, pixel decodes). Cell analyses that use the model are not redone by themselves: rerun them with `run_together --restart --only ficture-cells`.
+
 ### Projection
 
 Projects each model onto every sample's own hexagons, giving each hexagon of each sample its factor mixture. These per-sample results become the hexagon layer of the packaged output.
@@ -163,6 +176,7 @@ Re-invoking the command with unchanged inputs leaves the tiles, hexagons, and ev
 
 - Tiling is tracked by `multi.tiles.done`, which depends on `multi.tiles.params.json` (sample IDs and transcript paths, column indices, tile size/buffer) and on the transcript files, so a re-ingested sample is re-tiled.
 - Each hexagon width is tracked by `multi.hex_<width>.done`, which depends on `multi.hex_<width>.params.json` (ordered sample list, width, `--min-ct-per-feature-prepare`, `--min-ct-per-unit-hexagon`).
+- A model that uses [`--cooc-init`](#cooc-init) also depends on `<model_id>.cooc.params.json` (factor count, seed, graph, pixel size, feature file) and on `<model_id>.init.params.json` (`cooc` or `random`).
 - Feature selection depends on `multi.selected_features.params.json` (the `feature_select` command) and on the list files.
 
 A settings file is rewritten only when its content changes, so a changed setting, a changed sample list, or a new width reruns that step and everything built from it; a step whose outputs are missing reruns too. A changed sample list rebuilds every sample's tiles and hexagons. An output directory prepared by an older version (a single `multi.done` flag and no settings files) is adopted as up to date when its outputs exist and are not older than their inputs.
@@ -232,8 +246,11 @@ Config keys inside `ficture_defaults` apply to every FICTURE analysis; the same 
 | Option | Meaning | Stage default | From `run_together` |
 |---|---|---|---|
 | `--n-factor` | Comma‑separated factor counts (e.g. `12,24`); every (width, factor count) pair is trained as model `t{width}_f{n_factor}`. Required unless `--pretrained-model` or `--prepare-only`; not allowed with `--pretrained-model` | – | `--n-factor`; config `n_factor` in a `ficture` entry (profile: `12,24,48`) |
+| `--cooc-init` | Start training from molecule co-occurrence instead of a random model, for all models or for the comma-separated model ids given; see [above](#cooc-init). Not allowed with `--pretrained-model` or `--prepare-only` | off | `--cooc-init`; config `cooc_init` in `ficture_defaults` or a `ficture` entry |
+| `--cooc-graph` | How `--cooc-init` pairs molecules: `delaunay`, `knn` or `pixel` | `punkst`'s default (`delaunay`) | config `cooc_graph` in `ficture_defaults` or a `ficture` entry (the Visium HD profile sets `pixel`); no flag |
+| `--cooc-pixel-size` | Pixel side length in µm; required with `--cooc-graph pixel`, and only valid with it | – | config `cooc_pixel_size`, as above (the Visium HD profile sets `2`); no flag |
 | `--pretrained-model` | A model TSV (feature by factor, header `Feature 0 1 ...`) to project instead of training; its factor count is read from the header | – | `--project-models <dir>` (one call per model found there), or a `ficture` entry with `"mode": "project"` and `model` |
-| `--model-id` | Name of the model in place of `t{width}_f{n_factor}`; only valid for a single model | – | set for projections: the model's id (`id` of the `ficture` entry) |
+| `--model-id` | Name of the model in place of `t{width}_f{n_factor}`; only valid for a single model | – | set for projections: the model's id (`id` of the `ficture` entry); config `model_id` in a training entry |
 | `--retrain` | With `--pretrained-model`, use it as the prior and continue training instead of projecting only | off | not passed |
 | `--min-ct-per-unit-train` | Minimum count per hexagon during training/projection, counted over the selected features | `punkst`'s default | `--min-ct-per-unit-train`; config `min_ct_per_unit_train` |
 | `--minibatch-size` | Minibatch size | 500 | not passed |
@@ -264,8 +281,8 @@ Config keys inside `ficture_defaults` apply to every FICTURE analysis; the same 
 | `--restart` | Ignore existing outputs and rerun all steps | off | not passed |
 | `--threads` | Max threads per job | 8 | `--threads`; config `resources.threads` (`run_together` default 4) |
 | `--n-jobs` | Parallel Makefile jobs | 2 | `-j`/`--n-jobs`; config `resources.n_jobs` (`run_together` default 1) |
-| `--max-ram-gb` | Best-effort RAM target (decimal GB) for each `punkst pixel-decode` job; not a hard limit. `0` disables | 64 | `--max-ram-gb`; config `resources.max_ram_gb` (passed only when set) |
-| `--tmp-dir` | Temporary directory. Passed to punkst `multisample-prepare` and `pixel-decode` as `--temp-dir`, and to `sort` as `-T` (unless `--sort` already sets `-T`) | `<out-dir>/tmp` | not passed, so it is `<out-dir>/fic/tmp` |
+| `--max-ram-gb` | Best-effort RAM target (decimal GB) for each `punkst pixel-decode` and `cooc-init` job. Not a hard limit for `pixel-decode`; `cooc-init` stops with an error when its gene-pair matrix is estimated not to fit (up to about 4 GB for 18,000 genes and 16 GB for 36,000). `0` disables | 64 | `--max-ram-gb`; config `resources.max_ram_gb` (passed only when set) |
+| `--tmp-dir` | Temporary directory. Passed to punkst `multisample-prepare`, `cooc-init` and `pixel-decode` as `--temp-dir`, and to `sort` as `-T` (unless `--sort` already sets `-T`) | `<out-dir>/tmp` | not passed, so it is `<out-dir>/fic/tmp` |
 | `--makefn` | Makefile name under `--out-dir` | `run_ficture2_multi.mk` | not passed |
 
 ### Environment / Tools
@@ -280,7 +297,7 @@ Config keys inside `ficture_defaults` apply to every FICTURE analysis; the same 
 | `--R` | R binary checked unless UMAPs are skipped; the UMAP scripts run with `Rscript` from the `PATH` | `R` | not passed |
 
 ??? note "Temporary files"
-    `multisample-prepare` uses `<tmp-dir>`; `lda4hex` uses `<out-dir>/<model_id>_lda4hex` (joint) and `samples/<sample>/<sample>.<model_id>_lda4hex` (projection); `pixel-decode` uses `<tmp-dir>/<sample>_<model_id>_pixel`. `<tmp-dir>` is `--tmp-dir` (default `<out-dir>/tmp`; in a `run_together` run, `<out-dir>/fic/tmp`). The UMAP R scripts run with `TMPDIR` set to `<prefix>_create_umap`, `<prefix>_draw_umap` and `<prefix>_draw_umap_single`, where `<prefix>` is `<out-dir>/<model_id>` (shared) or `samples/<sample>/<sample>.<model_id>` (per sample). These directories are removed when their step finishes. If a run stops with a full disk, check the free space on the file system that holds the output directory.
+    `multisample-prepare` uses `<tmp-dir>`; `lda4hex` uses `<out-dir>/<model_id>_lda4hex` (joint) and `samples/<sample>/<sample>.<model_id>_lda4hex` (projection); `pixel-decode` uses `<tmp-dir>/<sample>_<model_id>_pixel`; `cooc-init` uses `<tmp-dir>/<model_id>_cooc_<tag>`, where the tag identifies the output directory. `<tmp-dir>` is `--tmp-dir` (default `<out-dir>/tmp`; in a `run_together` run, `<out-dir>/fic/tmp`). The UMAP R scripts run with `TMPDIR` set to `<prefix>_create_umap`, `<prefix>_draw_umap` and `<prefix>_draw_umap_single`, where `<prefix>` is `<out-dir>/<model_id>` (shared) or `samples/<sample>/<sample>.<model_id>` (per sample). These directories are removed when their step finishes. If a run stops with a full disk, check the free space on the file system that holds the output directory.
 
 ---
 ## Output
@@ -302,6 +319,7 @@ Outputs are written under `--out-dir` (`<out-dir>/fic/` in a `run_together` run)
 - Joint LDA (per width × factor count), prefix `<model_id>` (default `t{width}_f{n_factor}`):
     - `.model.tsv`: Feature-by-factor weights.
     - `.results.tsv.gz`: Factor posteriors of the joint hexagons, with top factor columns.
+    - `.cooc.model.tsv`, `.cooc.json`: The starting model and its run report (`--cooc-init` only).
     - `.cmap.tsv`: Factor colors.
     - `.bulk_chisq.tsv`: Per‑factor differential expression.
     - `.factor.info.tsv` and `.factor.info.html`: Factor summaries.
