@@ -362,6 +362,8 @@ For samples from different tissues in one joint run, use `--anno-deep` and add a
 
 Repeating the command does nothing once a run is annotated. To replace the AI labels (another provider or model, or a switch between `--anno` and `--anno-deep`), repeat the command with the new annotation options and add `--redo-anno --only anno,upload`. Labels you supplied yourself are kept. The [`run_together` reference](../reference/run_together.md) describes `--redo-anno` in full.
 
+If the output is already on S3, [`update_deployed`](../reference/update_deployed.md) makes its labels again without the run directory, and keeps a local copy of the old ones.
+
 ---
 
 ## Before you publish

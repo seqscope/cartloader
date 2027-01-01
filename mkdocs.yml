@@ -133,6 +133,7 @@ nav:
               - sge_stitch: reference/sge_stitch.md
               - sge_orientate: reference/sge_orientate.md
               - upload_aws: reference/upload_aws.md
+              - update_deployed: reference/update_deployed.md
               - upload_zenodo: reference/upload_zenodo.md
   - FAQ:
       - Overview: faq/intro.md

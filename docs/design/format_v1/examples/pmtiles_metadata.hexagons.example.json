@@ -1,0 +1,68 @@
+{
+  "name": "t12-f12",
+  "description": "FICTURE hexagons, model t12-f12",
+  "format": "pbf",
+  "type": "overlay",
+  "version": "1.0.0",
+  "vector_layers": [
+    {"id": "hexagons", "minzoom": 10, "maxzoom": 18,
+     "fields": {
+       "hex_q": "Number", "hex_r": "Number", "topK": "Number", "topP": "Number",
+       "0": "Number", "1": "Number", "2": "Number", "3": "Number", "4": "Number", "5": "Number",
+       "6": "Number", "7": "Number", "8": "Number", "9": "Number", "10": "Number", "11": "Number"
+     }}
+  ],
+  "csdf": {
+    "csdf_version": "1.0.0",
+    "layer_type": "hexagon",
+    "conforms_to": ["hexagon/1", "canonical/1", "mvt/1"],
+    "asset_id": "t12-f12",
+    "dataset_id": "xenium-human-kidney-igan-bull2024-20261208-cellfit-rep1",
+    "generator": {"name": "punkst", "version": "0.0.0"},
+    "coordinate_system": {
+      "name": "micron", "kind": "physical", "unit": "micrometer", "axes": ["x", "y"], "y_direction": "down",
+      "wire": {"crs": "EPSG:3857", "earth_radius_m": 6378137,
+               "mapping": {"type": "scale-offset", "scale": [1.0, 1.0], "offset": [0.0, 0.0]}}
+    },
+    "bounds": [-6.0, -6.9, 1842.0, 7965.0],
+    "tile": {"type": "mvt", "minzoom": 10, "maxzoom": 18},
+    "tile_layer": "hexagons",
+    "geometry": "Polygon",
+    "tile_feature_count": 25726,
+    "encoding": {"extent": 4096, "quantum_um": 0.037323},
+    "id": {"kind": "hex-axial-52"},
+    "model": "t12-f12",
+    "k": 12,
+    "grid": {
+      "type": "hex",
+      "orientation": "pointy",
+      "width_um": 12.0,
+      "origin_um": [0.0, 0.0],
+      "axial_to_center_um": [[12.0, 6.0], [0.0, 10.392304845413264]]
+    },
+    "overlap": "none",
+    "columns": [
+      {"name": "hex_q", "role": "grid_q", "type": "int32", "nullable": false, "unit": null,
+       "description": "Axial grid coordinate q"},
+      {"name": "hex_r", "role": "grid_r", "type": "int32", "nullable": false, "unit": null,
+       "description": "Axial grid coordinate r"},
+      {"name": "topK", "role": "label", "type": "int32", "nullable": false, "unit": null,
+       "description": "0-based factor with the largest weight"},
+      {"name": "topP", "role": "label_probability", "type": "float32", "nullable": false, "unit": "1",
+       "description": "Weight of the top factor"}
+    ],
+    "column_families": [
+      {"family": "weight", "model": "t12-f12", "k": 12,
+       "name_pattern": "{factor}", "type": "float32", "absent_below": 0.0001}
+    ],
+    "lod": {
+      "method": "none",
+      "nested": true,
+      "complete_from_zoom": 10,
+      "cap": null,
+      "provenance": "writer",
+      "duplication": "clipped",
+      "dedupe_by": ["grid_q", "grid_r"]
+    }
+  }
+}

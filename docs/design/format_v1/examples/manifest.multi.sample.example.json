@@ -1,0 +1,90 @@
+{
+  "format": "csdf",
+  "csdf_version": "1.0.0",
+  "$schema": "https://example.org/csdf/1.0/manifest.schema.json",
+  "id": "demo-mouse-brain-multi-ctrl1",
+  "title": "Demo: control, section 1",
+  "kind": "sample",
+  "requires": ["core/1", "multi/1"],
+  "created": "2026-12-21T00:00:00Z",
+  "generator": {"name": "cartloader", "version": "0.1.0", "commit": "0000000"},
+  "content_id": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "part_of": {"id": "demo-mouse-brain-multi", "href": "../cartoscope.json"},
+  "samples": [{"id": "ctrl1", "key": "ctrl1", "title": "Control, section 1", "condition": "control"}],
+  "biology": {
+    "organism": {"label": "Mus musculus", "ontology_id": "NCBITaxon:10090"},
+    "tissue": {"label": "brain", "ontology_id": "UBERON:0000955"},
+    "disease": null
+  },
+  "source": {
+    "technology": "10x_xenium",
+    "container": "native",
+    "record_type": "molecule",
+    "bin_um": null,
+    "jitter_um": null,
+    "count_semantics": "raw",
+    "expansion_factor": 1.0,
+    "z_kind": "micrometer",
+    "filters": {
+      "min_qv": 20,
+      "exclude_feature_regex": "^(Unassigned|Neg|BLANK|Blank|Intergenic|Deprecated|System|NCS-|NCP-)",
+      "model_exclude_feature_regex": "^(Gm[0-9]|MT-|mt-|Rps|Rpl)",
+      "n_molecules_excluded": null
+    },
+    "source_ids": {}
+  },
+  "coordinate_systems": [
+    {"name": "micron", "kind": "physical", "unit": "micrometer", "axes": ["x", "y"], "y_direction": "down",
+     "wire": {"crs": "EPSG:3857", "earth_radius_m": 6378137,
+              "mapping": {"type": "scale-offset", "scale": [1.0, 1.0], "offset": [0.0, 0.0]}}}
+  ],
+  "transformations": [],
+  "extent_um": [0.0, 0.0, 6000.0, 4000.0],
+  "counts": {"molecules": 20000000, "features": 248, "cells": null},
+  "assets": {
+    "genes-all": {"href": "genes_all.pmtiles", "media_type": "application/vnd.pmtiles", "roles": ["molecules"], "layer_type": "molecule", "conforms_to": ["molecule/1", "canonical/1", "mvt/1"], "scope": "sample", "bytes": 800000000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}, "rows": 20000000, "tile": {"type": "mvt", "minzoom": 10, "maxzoom": 18}},
+    "genes-bins": {"media_type": "application/vnd.pmtiles", "roles": ["molecules-by-feature-bin"], "layer_type": "molecule-bin", "conforms_to": ["molecule-bin/1", "canonical/1", "mvt/1"], "scope": "sample", "derived_from": ["genes-all"], "bytes": 210000000, "rows": 20000000, "tile": {"type": "mvt", "minzoom": 10, "maxzoom": 18},
+      "parts": [
+        {"key": 1, "href": "genes_bin1.pmtiles", "bytes": 110000000, "rows": 10400000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}},
+        {"key": 2, "href": "genes_bin2.pmtiles", "bytes": 100000000, "rows": 9600000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}}
+      ]},
+    "features": {"href": "tables/features.tsv.gz", "media_type": "text/tab-separated-values", "content_encoding": "gzip","roles": ["features"], "conforms_to": ["tables/1"], "scope": "sample", "bytes": 4000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}, "rows": 248},
+    "sge-mono-dark": {"href": "sge-mono-dark.pmtiles", "media_type": "application/vnd.pmtiles", "roles": ["basemap", "overview"], "layer_type": "raster-image", "conforms_to": ["raster-image/1", "canonical/1"], "scope": "sample", "bytes": 30000000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}, "tile": {"type": "png", "minzoom": 6, "maxzoom": 18, "size": 256}},
+    "t12-f24": {"href": "t12-f24.pmtiles", "media_type": "application/vnd.pmtiles", "roles": ["model-hexagons"], "layer_type": "hexagon", "conforms_to": ["hexagon/1", "canonical/1", "mvt/1"], "scope": "sample", "bytes": 40000000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}, "rows": 45000, "tile": {"type": "mvt", "minzoom": 10, "maxzoom": 18}},
+    "t12-f24-pixel-de": {"href": "tables/t12-f24-pixel.de.tsv.gz", "media_type": "text/tab-separated-values", "content_encoding": "gzip","roles": ["de"], "conforms_to": ["tables/1"], "scope": "sample", "bytes": 17000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}},
+    "t12-f24-pixel-pseudobulk": {"href": "tables/t12-f24-pixel.pseudobulk.tsv.gz", "media_type": "text/tab-separated-values", "content_encoding": "gzip","roles": ["pseudobulk"], "conforms_to": ["tables/1"], "scope": "sample", "bytes": 30000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}},
+    "t12-f24-factors": {"href": "../tables/t12-f24.factors.tsv", "media_type": "text/tab-separated-values", "roles": ["factors"], "conforms_to": ["tables/1"], "scope": "shared", "bytes": 11000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}, "rows": 24},
+    "t12-f24-model-matrix": {"href": "../tables/t12-f24.model.tsv.gz", "media_type": "text/tab-separated-values", "content_encoding": "gzip","roles": ["model-matrix"], "conforms_to": ["tables/1"], "scope": "shared", "bytes": 22000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}},
+    "t12-f24-de": {"href": "../tables/t12-f24.de.tsv.gz", "media_type": "text/tab-separated-values", "content_encoding": "gzip","roles": ["de"], "conforms_to": ["tables/1"], "scope": "shared", "bytes": 17000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}},
+    "t12-f24-annotation": {"href": "../tables/t12-f24.annotation.json", "media_type": "application/json", "roles": ["annotation"], "conforms_to": ["tables/1"], "scope": "shared", "bytes": 17000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}},
+    "t12-f24-shared-umap-embedding-table": {"href": "../tables/t12-f24-shared-umap.embedding.parquet", "media_type": "application/vnd.apache.parquet", "roles": ["embedding-table"], "conforms_to": ["embedding-table/1"], "scope": "shared", "bytes": 2400000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}, "rows": 90000},
+    "provenance-run": {"href": "../provenance/run.json", "media_type": "application/json", "roles": ["provenance"], "conforms_to": [], "scope": "shared", "bytes": 15000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}}
+  },
+  "models": [
+    {"id": "t12-f24", "title": "FICTURE LDA, 12 um hexagons, K=24, joint fit", "family": "lda", "k": 24, "fit_scope": "joint",
+     "unit": {"type": "hexagon", "hex_width_um": 12.0},
+     "factors": "t12-f24-factors",
+     "tables": [
+       {"role": "model-matrix", "source": "model", "scope": "shared", "asset": "t12-f24-model-matrix"},
+       {"role": "de", "source": "model", "scope": "shared", "asset": "t12-f24-de"},
+       {"role": "de", "source": "decode", "scope": "sample", "asset": "t12-f24-pixel-de", "layer": "t12-f24-pixel"},
+       {"role": "pseudobulk", "source": "decode", "scope": "sample", "asset": "t12-f24-pixel-pseudobulk", "layer": "t12-f24-pixel"}
+     ],
+     "layers": [
+       {"id": "t12-f24", "kind": "hexagon", "legacy_keys": {"pmtiles_key": "hex"}, "asset":"t12-f24"},
+       {"id": "t12-f24-pixel", "kind": "molecule-labels", "asset": "genes-all", "column_prefix": "t12-f24-pixel", "top_k": 3,
+        "decode": {"mode": "pixel", "pixel_um": 0.5, "fit_width_um": 12.0, "anchor_um": null}}
+     ],
+     "embeddings": ["t12-f24-shared-umap"],
+     "annotation": {"status": "draft", "source": "ai", "asset": "t12-f24-annotation"},
+     "legacy_keys": {"id": "t12-f24", "model_id": "t12-f24", "decode_id": "t12-f24-pixel"}}
+  ],
+  "embeddings": [
+    {"id": "t12-f24-shared-umap", "title": "UMAP of hexagons from both samples, t12-f24", "method": "umap", "unit": "hexagon", "model": "t12-f24", "scope": "shared", "n": 90000, "table": "t12-f24-shared-umap-embedding-table"}
+  ],
+  "basemaps": [
+    {"id": "sge", "title": "Molecule density", "kind": "density", "variants": {"dark": "sge-mono-dark"}, "default_variant": "dark", "legacy_keys": {"basemap_key": "sge"}}
+  ],
+  "defaults": {"basemap": "sge", "model": "t12-f24", "layer": "t12-f24", "view": {"flip_y": true}},
+  "provenance": {"run": "provenance-run", "upgraded": false}
+}

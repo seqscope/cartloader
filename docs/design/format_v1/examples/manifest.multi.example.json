@@ -1,0 +1,66 @@
+{
+  "format": "csdf",
+  "csdf_version": "1.0.0",
+  "$schema": "https://example.org/csdf/1.0/manifest.schema.json",
+  "id": "demo-mouse-brain-multi",
+  "title": "Demo: two mouse brain sections, joint FICTURE fit",
+  "kind": "multi",
+  "requires": ["core/1", "multi/1"],
+  "created": "2026-12-21T00:00:00Z",
+  "generator": {"name": "cartloader", "version": "0.1.0", "commit": "0000000"},
+  "content_id": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "samples": [
+    {"id": "ctrl1", "key": "ctrl1", "title": "Control, section 1", "href": "demo-mouse-brain-multi-ctrl1/cartoscope.json", "condition": "control"},
+    {"id": "case1", "key": "case1", "title": "Case, section 1", "href": "demo-mouse-brain-multi-case1/cartoscope.json", "condition": "case"}
+  ],
+  "biology": {
+    "organism": {"label": "Mus musculus", "ontology_id": "NCBITaxon:10090"},
+    "tissue": {"label": "brain", "ontology_id": "UBERON:0000955"},
+    "disease": null
+  },
+  "source": {
+    "technology": "10x_xenium",
+    "container": "native",
+    "record_type": "molecule",
+    "bin_um": null,
+    "jitter_um": null,
+    "count_semantics": "raw",
+    "expansion_factor": 1.0,
+    "z_kind": "micrometer",
+    "filters": {
+      "min_qv": 20,
+      "exclude_feature_regex": "^(Unassigned|Neg|BLANK|Blank|Intergenic|Deprecated|System|NCS-|NCP-)",
+      "model_exclude_feature_regex": "^(Gm[0-9]|MT-|mt-|Rps|Rpl)",
+      "n_molecules_excluded": null
+    },
+    "source_ids": {}
+  },
+  "coordinate_systems": [],
+  "transformations": [],
+  "assets": {
+    "t12-f24-factors": {"href": "tables/t12-f24.factors.tsv", "media_type": "text/tab-separated-values", "roles": ["factors"], "conforms_to": ["tables/1"], "scope": "shared", "bytes": 11000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}, "rows": 24},
+    "t12-f24-model-matrix": {"href": "tables/t12-f24.model.tsv.gz", "media_type": "text/tab-separated-values", "content_encoding": "gzip","roles": ["model-matrix"], "conforms_to": ["tables/1"], "scope": "shared", "bytes": 22000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}},
+    "t12-f24-de": {"href": "tables/t12-f24.de.tsv.gz", "media_type": "text/tab-separated-values", "content_encoding": "gzip","roles": ["de"], "conforms_to": ["tables/1"], "scope": "shared", "bytes": 17000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}},
+    "t12-f24-annotation": {"href": "tables/t12-f24.annotation.json", "media_type": "application/json", "roles": ["annotation"], "conforms_to": ["tables/1"], "scope": "shared", "bytes": 17000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}},
+    "t12-f24-shared-umap-embedding-table": {"href": "tables/t12-f24-shared-umap.embedding.parquet", "media_type": "application/vnd.apache.parquet", "roles": ["embedding-table"], "conforms_to": ["embedding-table/1"], "scope": "shared", "bytes": 2400000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}, "rows": 90000},
+    "provenance-run": {"href": "provenance/run.json", "media_type": "application/json", "roles": ["provenance"], "conforms_to": [], "scope": "shared", "bytes": 15000, "checksum": {"algo": "sha256", "value": "0000000000000000000000000000000000000000000000000000000000000000"}}
+  },
+  "models": [
+    {"id": "t12-f24", "title": "FICTURE LDA, 12 um hexagons, K=24, joint fit", "family": "lda", "k": 24, "fit_scope": "joint",
+     "unit": {"type": "hexagon", "hex_width_um": 12.0},
+     "factors": "t12-f24-factors",
+     "tables": [
+       {"role": "model-matrix", "source": "model", "scope": "shared", "asset": "t12-f24-model-matrix"},
+       {"role": "de", "source": "model", "scope": "shared", "asset": "t12-f24-de"}
+     ],
+     "layers": [],
+     "embeddings": ["t12-f24-shared-umap"],
+     "annotation": {"status": "draft", "source": "ai", "asset": "t12-f24-annotation"},
+     "legacy_keys": {"id": "t12-f24", "model_id": "t12-f24", "decode_id": "t12-f24-pixel"}}
+  ],
+  "embeddings": [
+    {"id": "t12-f24-shared-umap", "title": "UMAP of hexagons from both samples, t12-f24", "method": "umap", "unit": "hexagon", "model": "t12-f24", "scope": "shared", "n": 90000, "table": "t12-f24-shared-umap-embedding-table"}
+  ],
+  "defaults": {"model": "t12-f24"},
+  "provenance": {"run": "provenance-run", "upgraded": false}
+}

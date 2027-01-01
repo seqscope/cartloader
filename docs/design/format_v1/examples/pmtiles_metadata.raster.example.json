@@ -1,0 +1,35 @@
+{
+  "name": "dapi",
+  "description": "DAPI stain, colorized",
+  "format": "png",
+  "type": "baselayer",
+  "version": "1.0.0",
+  "minzoom": 6,
+  "maxzoom": 19,
+  "csdf": {
+    "csdf_version": "1.0.0",
+    "layer_type": "raster-image",
+    "conforms_to": ["raster-image/1", "canonical/1"],
+    "asset_id": "dapi",
+    "dataset_id": "xenium-human-kidney-igan-bull2024-20261208-cellfit-rep1",
+    "generator": {"name": "geotiff2pmtiles", "version": "0.19"},
+    "coordinate_system": {
+      "name": "micron", "kind": "physical", "unit": "micrometer", "axes": ["x", "y"], "y_direction": "down",
+      "wire": {"crs": "EPSG:3857", "earth_radius_m": 6378137,
+               "mapping": {"type": "scale-offset", "scale": [1.0, 1.0], "offset": [0.0, 0.0]}}
+    },
+    "bounds": [0.0, 0.0, 1838.3375, 7959.6125],
+    "tile": {"type": "png", "minzoom": 6, "maxzoom": 19, "size": 256},
+    "native_pixel_um": 0.2125,
+    "pixel_um_at_maxzoom": 0.298582,
+    "resampled": true,
+    "pixel_origin": "corner",
+    "lossy": false,
+    "value_encoding": "colorized-rgba",
+    "intensity_preserved": false,
+    "channels": [
+      {"name": "DAPI", "source_channel": "page 6", "color": "#0F73E6", "source_dtype": null,
+       "scaling": {"method": "quantile", "lower": null, "upper": null, "quantile": 0.95, "transparent_below": 5}}
+    ]
+  }
+}

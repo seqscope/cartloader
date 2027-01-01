@@ -54,6 +54,7 @@ For a gentler introduction, read [How the Pipeline Works](../vignettes/concepts.
 - [SGE Stitching](./sge_stitch.md): `sge_stitch` stitches two or more SGE tiles into one; its stitched transcript TSV can be given to `run_together --in-transcript`.
 - [SGE Reorientation](./sge_orientate.md): `sge_orientate` rotates and flips an SGE.
 - [AWS Upload](./upload_aws.md): `upload_aws` uploads catalog-listed files to any S3 path (`run_together --s3-upload` uploads to a fixed layout).
+- [Update a Deployed Dataset](./update_deployed.md): `update_deployed` changes an output that is already on S3, such as making its AI labels again.
 - [Zenodo Upload](./upload_zenodo.md): `upload_zenodo` uploads a packaged directory to a new or existing Zenodo deposition.
 
 !!! info "Related guides"
