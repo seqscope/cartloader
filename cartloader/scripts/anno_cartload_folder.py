@@ -65,6 +65,14 @@ def read_tissues(path):
     return out
 
 
+def bulk_cmd(cat_dir, de, alias_path, args):
+    """annotate_bulk_de_with_ai on one factor model of a catalog: one LLM call per factor, from its DE table."""
+    return (f"cartloader annotate_bulk_de_with_ai --de {shlex.quote(os.path.join(cat_dir, de))} "
+            f"--out {shlex.quote(alias_path)} --api-type {args.api_type} --model-name {args.model or 'claude-opus-4-8'} "
+            f"--template-args {shlex.quote(f'tissue={args.tissue}')} {shlex.quote(f'organism={args.organism}')} "
+            f"--threads {args.threads}")
+
+
 def deep_cmd(cat_dir, factor_id, factor, alias_path, args, tissue=None, sample_sheet=None):
     """annotate_factors_with_llm on one factor model of a catalog. A multi-catalog root (sample_sheet or no tissue
     override) lets the script find the samples through multi-catalog.yaml; a sample folder is annotated alone."""
@@ -156,9 +164,7 @@ def annotate_catalog(cat_dir, cat_name, args, reuse_from=None, reuse_missing_ok=
             _run(deep_cmd(cat_dir, factor_id, factor, alias_path, args, tissue=tissue, sample_sheet=sample_sheet))
         else:
             logger.info(f"Annotating factor {factor_id} from {de}")
-            _run(f"cartloader annotate_bulk_de_with_ai --de {os.path.join(cat_dir, de)} "
-                 f"--out {alias_path} --api-type {args.api_type} --model-name {args.model or 'claude-opus-4-8'} "
-                 f"--template-args tissue=\"{args.tissue}\" organism=\"{args.organism}\" --threads {args.threads}")
+            _run(bulk_cmd(cat_dir, de, alias_path, args))
 
         factor[args.yaml_key_store] = alias_tsv
 
