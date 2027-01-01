@@ -288,10 +288,11 @@ Grouped as in `cartloader run_together --help`. A CLI flag wins over the same se
 | Job | With `--max-ram-gb` | Without it |
 |---|---|---|
 | Pixel decode in `ficture-hex` and `ficture-cells` (punkst `pixel-decode`, through `run_ficture2_multi` and `run_ficture2_multi_cells`) | the value you give; `0` removes the target | 64 GB per job |
+| Starting models of `--cooc-init` in `ficture-hex` (punkst `cooc-init`, through `run_ficture2_multi`) | the value you give, which is a hard limit for its gene-pair matrix; `0` removes it | 64 GB per job |
 | Tiling jobs of packaging, `cartload` (punkst `tile-op`, through `run_cartload2` / `run_cartload2_multi`) | the value you give | no target |
 | Image imports, `images` | `geotiff2pmtiles` gets `--mem-limit <GB × 1024>` (a cap on its tile store before it spills to disk, not on the whole process) and `--concurrency <threads>` | no cap: the tile store may grow to about 90% of the machine's memory, and on a run of several samples with `-j` above 1 the images of different samples can be converted at the same time |
 
-It is not a hard limit, and it applies to each job: with `-j N` up to N such jobs can run at once, so keep `-j` × `--max-ram-gb` below the memory of the machine, with room to spare. Unlike `-j` / `--threads`, the command-line value wins over the config's `resources.max_ram_gb`.
+Except for `cooc-init`, it is not a hard limit, and it applies to each job: with `-j N` up to N such jobs can run at once, so keep `-j` × `--max-ram-gb` below the memory of the machine, with room to spare. Unlike `-j` / `--threads`, the command-line value wins over the config's `resources.max_ram_gb`.
 
 ```bash
 # Two jobs at a time, eight threads each, each decode aiming at 24 GB
@@ -369,6 +370,7 @@ cartloader run_together --platform generic --raw-transcript /data/spots.csv.gz \
 |-----------|-------------|
 | `--width` | De-novo hexagon width(s) in µm, comma-separated (overrides the profile's training entry). |
 | `--n-factor` | De-novo factor count(s), comma-separated; widths × factors are all trained. |
+| `--cooc-init [MODEL_ID,...]` | De-novo: start the training from molecule co-occurrence instead of a random model, for every model or only for those named. See below. |
 | `--project-models` | Projection only: existing FICTURE dir(s), comma-separated, each the `fic/` directory of an earlier `run_together` output (or that output directory itself). Every model listed in its `ficture.multi.params.json` (else `ficture.params.json`) is reused, with model files resolved relative to that directory. No training. See below. |
 | `--no-ficture` | Tiling only: package transcripts, raster, and images with no factor layers. See below. |
 | `--segment-10x` | Also export the hexagon files as 10x MEX directories (any mode). |
@@ -397,6 +399,8 @@ cartloader run_together --platform 10x_xenium --in-dir /data/xenium/section2 \
 cartloader run_together --platform seqscope --in-dir /data/seqscope/mex \
     --out-dir /work/seqscope-raw --no-ficture
 ```
+
+`--cooc-init` starts the training from the co-occurrence of nearby molecules instead of a random model ([what it does](./run_ficture2_multi.md#cooc-init)): alone for every model, or `--cooc-init t12_f24,t12_f48` for those models only. The `cooc_init` key of a [`ficture` entry](./run_together_inputs.md#cooc-init) sets it per entry.
 
 `--segment-10x`, `--segment-width-10x`, `--tile-size` and `--tile-buffer` are explained in [Specifying Inputs → FICTURE mode](./run_together_inputs.md#ficture-mode-de-novo-vs-projection).
 

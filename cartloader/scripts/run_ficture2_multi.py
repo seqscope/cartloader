@@ -1,4 +1,4 @@
-import sys, os, gzip, argparse, logging, shutil, subprocess, inspect, json
+import sys, os, gzip, argparse, hashlib, logging, shutil, subprocess, inspect, json
 import pandas as pd
 from cartloader.utils.minimake import minimake
 from cartloader.utils.utils import cmd_separator, scheck_app, sort_cmd, add_param_to_cmd, read_minmax, flexopen, execute_makefile, write_dict_to_file
@@ -7,6 +7,7 @@ from cartloader.utils.ficture2_helper import (
     define_decode_runs,
     add_umap_targets,
     resolve_tile_size,
+    select_cooc_init,
 )
 
 repo_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -25,8 +26,8 @@ def parse_arguments(_args):
     run_params.add_argument('--dry-run', action='store_true', default=False, help='Generate the Makefile, and print commands without executing them')
     run_params.add_argument('--restart', action='store_true', default=False, help='Ignore existing outputs and start from the beginning')
     run_params.add_argument('--threads', type=int, default=8, help='Maximum number of threads per job (default: 8)')
-    run_params.add_argument('--tmp-dir', type=str, default=None, help='Temporary directory passed to punkst multisample-prepare and pixel-decode as --temp-dir, and to sort as -T unless --sort already sets one (default: <out-dir>/tmp)')
-    run_params.add_argument('--max-ram-gb', type=float, default=64, help='Best-effort RAM target (decimal GB) passed to punkst pixel-decode --max-ram-gb; not a hard limit, applies per pixel-decode job. Set 0 to disable (default: 64)')
+    run_params.add_argument('--tmp-dir', type=str, default=None, help='Temporary directory passed to punkst multisample-prepare, cooc-init and pixel-decode as --temp-dir, and to sort as -T unless --sort already sets one (default: <out-dir>/tmp)')
+    run_params.add_argument('--max-ram-gb', type=float, default=64, help='Best-effort RAM target (decimal GB) passed to punkst pixel-decode and cooc-init --max-ram-gb; applies per job. Not a hard limit for pixel-decode; cooc-init (--cooc-init) stops with an error when its gene-pair matrix would not fit. Set 0 to disable (default: 64)')
     run_params.add_argument('--n-jobs', type=int, default=2, help='Number of parallel jobs to run (default: 2)')
     run_params.add_argument('--makefn', type=str, default="run_ficture2_multi.mk", help='File name of Makefile to write (default: run_ficture2_multi.mk)')
 
@@ -80,6 +81,10 @@ def parse_arguments(_args):
     # project from external model
     aux_params.add_argument('--pretrained-model', type=str, help='Path to a pre-trained model to use for projection. If provided, LDA training will be skipped, and the provided model will be used for projection.')
     aux_params.add_argument('--model-id', type=str, help='Model ID used for naming the output files (works when only one model is trained or projected)')
+    # starting point of the LDA training
+    aux_params.add_argument('--cooc-init', nargs='?', const='all', default=None, metavar='MODEL_ID[,MODEL_ID...]', help='Start the LDA training from a model built from the co-occurrence of nearby molecules (punkst cooc-init on the tiled transcripts of all samples) instead of a random one. Alone, it applies to every model trained; with a comma-separated list of model ids (e.g. t12_f24,t12_f48), to those only. Changing it for an existing model trains that model again')
+    aux_params.add_argument('--cooc-graph', type=str, default=None, choices=['delaunay', 'knn', 'pixel'], help='How --cooc-init pairs nearby molecules: by a graph of molecules (delaunay or knn; single-molecule platforms) or by shared pixel (pixel; platforms with many molecules at each spot, such as Visium HD; needs --cooc-pixel-size) (default: that of punkst, delaunay)')
+    aux_params.add_argument('--cooc-pixel-size', type=float, default=None, help='Pixel side length (um) for --cooc-graph pixel, e.g. 2 for Visium HD')
     aux_params.add_argument('--retrain', action='store_true', default=False, help='If set, retain the pre-trained model. Only applicable when --pretrained-model is set.')
 
     # AUX gene-filtering params
@@ -339,8 +344,82 @@ def add_feature_select_target(mm, args, hex_flags, adopt=False):
     mm.add_target(selected, [tiles_flag(args), settings_path] + list_files + ["|"] + list(hex_flags.values()), cmds)
     return selected
 
-def add_lda_training_target(mm, args, ficture2bin, n_factor, train_width, model_prefix, hex_prefix, color_map, ficture2report, selected_features=None):
-    """Add Makefile target for training (or projecting) an LDA model."""
+def add_cooc_init_target(mm, args, ficture2bin, model_id, n_factor, train_width, in_samples, selected_features=None):
+    """Add the Makefile target building the starting model of one LDA training with punkst
+    cooc-init (--cooc-init), and return (its done flag, the model TSV).
+
+    cooc-init reads the tiled molecules, not the hexagons, and takes a single input, so the
+    samples of a joint run are pooled into a temporary copy first (pool_tiled_samples)."""
+    model_prefix = os.path.join(args.out_dir, model_id)
+    cooc_prefix = f"{model_prefix}.cooc"
+    cooc_model = f"{cooc_prefix}.model.tsv"
+    done = f"{cooc_prefix}.done"
+    hex_json = f"{args.out_dir}/multi.hex_{train_width}.json"
+    features = selected_features or f"{args.out_dir}/multi.features.tsv"
+    # named after the output directory too, as runs may share a --tmp-dir
+    out_tag = hashlib.md5(os.path.abspath(args.out_dir).encode()).hexdigest()[:8]
+    temp_dir = os.path.join(args.tmp_dir, f"{model_id}_cooc_{out_tag}")
+    tiled = [os.path.join(args.out_dir, "samples", s, f"{s}.tiled") for s in in_samples]
+    pooled = tiled[0] if len(tiled) == 1 else f"{temp_dir}/pooled"
+
+    def helper(func, *func_args):
+        return (f"{args.python} -c \"from cartloader.utils.ficture2_helper import {func}; "
+                f"{func}({', '.join(repr(a) for a in func_args)})\"")
+
+    cmds = cmd_separator([], f"Building the co-occurrence starting model for {model_id}...")
+    cmds.append(f"rm -rf '{temp_dir}' && mkdir -p '{temp_dir}'")
+    cmds.append(helper("write_cooc_features", features, hex_json, f"{temp_dir}/features.tsv"))
+    if len(tiled) > 1:
+        cmds.append(helper("pool_tiled_samples", tiled, pooled))
+    cmds.append(" ".join(p for p in [
+        f"'{ficture2bin}'", "cooc-init",
+        f"--in-tsv '{pooled}.tsv'",
+        f"--in-index '{pooled}.index'",
+        f"--features '{temp_dir}/features.tsv'",
+        f"--icol-x {args.colidx_x-1}",
+        f"--icol-y {args.colidx_y-1}",
+        "--icol-feature 2",
+        "--icol-int 3",
+        f"--n-topics {n_factor}",
+        f"--cooc-graph {args.cooc_graph}" if args.cooc_graph else "",
+        f"--cooc-pixel-size {args.cooc_pixel_size:g}" if args.cooc_pixel_size else "",
+        f"--seed {args.seed}",
+        f"--threads {args.threads}",
+        f"--max-ram-gb {args.max_ram_gb}" if args.max_ram_gb > 0 else "",
+        f"--temp-dir '{temp_dir}'",
+        f"--out-prefix '{cooc_prefix}'",
+    ] if p))
+    cmds.append(f"rm -rf '{temp_dir}'")
+    cmds.append(f"[ -f '{cooc_model}' ] && touch '{done}'")
+
+    prereqs = [tiles_flag(args), hex_flag(args, train_width)] + ([selected_features] if selected_features else [])
+    settings_path = f"{cooc_prefix}.params.json"
+    stamp_settings(done, settings_path, {
+        "n_topics": n_factor,
+        "seed": args.seed,
+        "cooc_graph": args.cooc_graph,
+        "cooc_pixel_size": args.cooc_pixel_size,
+        "features": os.path.basename(features),
+    }, [cooc_model], prereqs)
+    # Order-only on every hexagon step (after "|"): each rewrites multi.features.tsv, which
+    # must not be read mid-write.
+    mm.add_target(done, [settings_path] + prereqs + ["|"] + [hex_flag(args, w) for w in hexagon_widths(args)], cmds)
+    return done, cooc_model
+
+def lda_init_settings(model_prefix, init):
+    """Settings file recording how a model's training starts ("cooc" or "random"), as a list
+    of prerequisites of the training target, so that switching --cooc-init on or off trains
+    the model again. A model that never used --cooc-init has no such file and needs none,
+    which leaves the models of existing output directories up to date."""
+    path = f"{model_prefix}.init.params.json"
+    if init == "random" and not os.path.exists(path):
+        return []
+    write_dict_to_file({"init": init}, path)
+    return [path]
+
+def add_lda_training_target(mm, args, ficture2bin, n_factor, train_width, model_prefix, hex_prefix, color_map, ficture2report, selected_features=None, cooc_init=None):
+    """Add Makefile target for training (or projecting) an LDA model. `cooc_init` is the
+    (done flag, model TSV) pair of add_cooc_init_target when the training starts from it."""
     cmds = cmd_separator([], f"LDA training for {train_width}um and {n_factor} factors...")
     cmds.append(f"touch '{model_prefix}.begin'")
 
@@ -366,6 +445,13 @@ def add_lda_training_target(mm, args, ficture2bin, n_factor, train_width, model_
         projection_only_arg = "--projection-only"
         n_topics_arg = ""
         sort_topics_arg = ""
+    elif cooc_init:
+        # The number of factors comes from the starting model. Its topics carry names, so
+        # --renumber is needed to number the sorted factors 0..K-1 as a random start does.
+        model_prior_arg = f"--model-prior '{cooc_init[1]}'"
+        projection_only_arg = ""
+        n_topics_arg = ""
+        sort_topics_arg = "--sort-topics --renumber"
     else:
         model_prior_arg = ""
         projection_only_arg = ""
@@ -413,12 +499,18 @@ def add_lda_training_target(mm, args, ficture2bin, n_factor, train_width, model_
     cmds.append(f"cp '{unsorted_prefix}.model.tsv' '{lda_model_matrix}'")
     cmds.append(f"rm -f '{unsorted_prefix}.model.tsv' '{unsorted_prefix}.results.tsv'")
     cmds.append(f"[ -f '{lda_fit_tsv}' ] && [ -f '{lda_model_matrix}' ] && touch '{model_prefix}.done'")
-    mm.add_target(f"{model_prefix}.done", [hex_flag(args, train_width)] + ([selected_features] if selected_features else []), cmds)
+    prereqs = [hex_flag(args, train_width)] + ([selected_features] if selected_features else [])
+    init_settings = lda_init_settings(model_prefix, "cooc" if cooc_init else "random") if args.pretrained_model is None else []
+    prereqs += init_settings
+    if cooc_init:
+        prereqs.append(cooc_init[0])
+    mm.add_target(f"{model_prefix}.done", prereqs, cmds)
 
     # 3) create color table
     cmds = cmd_separator([], f"Generate the color map ")
     cmds.append(f'head -n $(({n_factor} + 1)) "{args.cmap_file}" > "{color_map}"')
-    mm.add_target(color_map, [args.cmap_file], cmds)
+    # the settings that train a model of the same name again may also change its factor count
+    mm.add_target(color_map, [args.cmap_file] + init_settings + ([f"{model_prefix}.cooc.params.json"] if cooc_init else []), cmds)
 
     # 4) DE
     cmds = cmd_separator([], f" LDA DE/report for {train_width}um and {n_factor} factors...")
@@ -791,6 +883,15 @@ def run_ficture2_multi(_args):
         args.skip_umap = True
     if args.segment_width_10x is not None and not args.segment_10x:
         raise ValueError("--segment-width-10x is only meaningful together with --segment-10x.")
+    if args.cooc_init is not None and (args.pretrained_model is not None or args.prepare_only):
+        raise ValueError("--cooc-init sets the starting point of a model trained from scratch, so it cannot be combined with "
+                         + ("--pretrained-model." if args.pretrained_model is not None else "--prepare-only."))
+    if (args.cooc_graph is not None or args.cooc_pixel_size is not None) and args.cooc_init is None:
+        raise ValueError("--cooc-graph and --cooc-pixel-size are only meaningful together with --cooc-init.")
+    if (args.cooc_graph == "pixel") != (args.cooc_pixel_size is not None):
+        raise ValueError("--cooc-graph pixel and --cooc-pixel-size must be given together.")
+    if args.cooc_pixel_size is not None and not args.cooc_pixel_size > 0:
+        raise ValueError(f"--cooc-pixel-size must be positive (got {args.cooc_pixel_size}).")
     args.tile_size = resolve_tile_size(hexagon_widths(args), args.tile_size)
     for flag, path in (("--include-feature-list", args.include_feature_list),
                        ("--exclude-feature-list", args.exclude_feature_list)):
@@ -838,6 +939,13 @@ def run_ficture2_multi(_args):
     assert os.path.exists(ficture2bin), f"File not found: {ficture2bin}. FICTURE2 Directory should include bin/punkst (--ficture2)"
     ficture2report = args.python + " '" + os.path.join(args.ficture2, "ext/py/factor_report.py") + "'"
 
+    lda_runs = [] if args.prepare_only else define_lda_runs(args, **LDA_CONFIG)
+    cooc_models = select_cooc_init(args.cooc_init, [r["model_id"] for r in lda_runs])
+    if cooc_models:
+        listing = subprocess.run([ficture2bin, "--help"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace").stdout
+        if "cooc-init" not in listing:
+            raise RuntimeError(f"--cooc-init needs a punkst with the cooc-init command, which {ficture2bin} lacks. Update and rebuild punkst, or point --ficture2 to one that has it.")
+
     # start mm
     mm = minimake()
 
@@ -854,7 +962,6 @@ def run_ficture2_multi(_args):
     selected_features = None if args.prepare_only else add_feature_select_target(mm, args, hex_flags, adopt)
 
     # step 2. multi-sample LDA training (none in --prepare-only: tiling is the whole run)
-    lda_runs = [] if args.prepare_only else define_lda_runs(args, **LDA_CONFIG)
     for lda_params in lda_runs:
         # params & prefix
         train_width = lda_params["train_width"]
@@ -867,6 +974,11 @@ def run_ficture2_multi(_args):
         # files
         color_map=f"{model_prefix}.cmap.tsv"
 
+        # 0) starting model from molecule co-occurrence (--cooc-init)
+        cooc_init = None
+        if model_id in cooc_models:
+            cooc_init = add_cooc_init_target(mm, args, ficture2bin, model_id, n_factor, train_width, in_samples, selected_features)
+
         # 1) shared lda model
         add_lda_training_target(
             mm=mm,
@@ -878,7 +990,8 @@ def run_ficture2_multi(_args):
             hex_prefix=hex_prefix,
             color_map=color_map,
             ficture2report=ficture2report,
-            selected_features=selected_features
+            selected_features=selected_features,
+            cooc_init=cooc_init
         )
 
         # 2) shared UMAP

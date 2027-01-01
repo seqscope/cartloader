@@ -1,4 +1,4 @@
-import os, sys, math
+import os, sys, math, json, shutil, struct
 from cartloader.utils.utils import flexopen, cmd_separator, factor_id_to_name
 
 repo_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -586,6 +586,87 @@ def define_decode_runs(args, **kwargs):
                 "prerequisite_path": f"{model_prefix}.done",
             })
     return decode_runs
+
+def select_cooc_init(value, model_ids):
+    """The models of `model_ids` whose LDA training starts from punkst cooc-init, as a list.
+
+    `value` is run_ficture2_multi --cooc-init: None (none of them), "all", or a
+    comma-separated list of model ids. An id that is not being trained is an error, since
+    it would otherwise be ignored and the model trained from a random start."""
+    if value is None:
+        return []
+    ids = [t.strip() for t in value.split(",") if t.strip()]
+    if ids == ["all"]:
+        return list(model_ids)
+    unknown = [i for i in ids if i not in model_ids]
+    if unknown or not ids:
+        raise ValueError(f"--cooc-init names {', '.join(unknown) or 'no model'}, but the models trained by this "
+                         f"command are {', '.join(model_ids)}. Give a comma-separated list of those, or "
+                         f"--cooc-init alone for all of them.")
+    return [m for m in model_ids if m in ids]
+
+# Layout of the tile index punkst pts2tiles / multisample-prepare writes (IndexHeader and
+# IndexEntryF of punkst's tile_io.hpp), little-endian: the header, then one entry per tile.
+TILE_INDEX_HEADER = struct.Struct("<QIiffIIII4f")   # magic, mode, tileSize, ...
+TILE_INDEX_ENTRY = struct.Struct("<QQI4iiiI")       # start, end, n, bounding box, row, col, reserved
+
+def pool_tiled_samples(tiled_prefixes, out_prefix):
+    """Concatenate the tiled molecules of several samples (<prefix>.tsv and <prefix>.index)
+    into one <out_prefix>.tsv and .index, for punkst cooc-init, which reads a single input.
+    TEMPORARY: to be dropped once cooc-init accepts several samples itself.
+
+    cooc-init pairs molecules within a tile only, so all that has to change is the index:
+    each sample's tiles point to its part of the file, and get row numbers of their own so
+    that no two samples share a tile. The coordinates in the TSV are left as they are, so
+    the result is good for tile-by-tile reading only, not as a map."""
+    header0, entries, next_row, offset = None, [], 0, 0
+    with open(f"{out_prefix}.tsv", "wb") as wf:
+        for prefix in tiled_prefixes:
+            with open(f"{prefix}.index", "rb") as f:
+                raw = f.read()
+            body = raw[TILE_INDEX_HEADER.size:]
+            if len(raw) <= TILE_INDEX_HEADER.size or len(body) % TILE_INDEX_ENTRY.size:
+                raise ValueError(f"{prefix}.index is not a tile index of the expected layout.")
+            header = TILE_INDEX_HEADER.unpack_from(raw)
+            if header[1] != 0:   # mode: plain TSV, regular grid, 2D, unscaled coordinates
+                raise ValueError(f"{prefix}.index is not the index of a plain tiled TSV (mode {header[1]:#x}).")
+            if header0 is None:
+                header0 = raw[:TILE_INDEX_HEADER.size]
+                tile_size = header[2]
+            elif header[2] != tile_size:
+                raise ValueError(f"{prefix}.index has tile size {header[2]}, the other samples {tile_size}.")
+            tiles = list(TILE_INDEX_ENTRY.iter_unpack(body))
+            shift = next_row - min(t[7] for t in tiles)
+            entries.extend(TILE_INDEX_ENTRY.pack(t[0] + offset, t[1] + offset, *t[2:7], t[7] + shift, *t[8:])
+                           for t in tiles)
+            next_row = max(t[7] for t in tiles) + shift + 1
+            with open(f"{prefix}.tsv", "rb") as f:
+                shutil.copyfileobj(f, wf, 1 << 24)
+            offset = wf.tell()
+    with open(f"{out_prefix}.index", "wb") as wf:
+        wf.write(header0 + b"".join(entries))
+
+def write_cooc_features(features_tsv, hex_json, out_tsv):
+    """Write the feature list for punkst cooc-init: the lines (name, total count) of
+    `features_tsv` whose feature is in the joint hexagon file (its metadata `hex_json`).
+
+    `features_tsv` can list features the joint hexagons leave out, such as a gene missing
+    from one of the samples. The LDA never sees those, so they must not shape its start."""
+    with open(hex_json) as f:
+        known = json.load(f)["dictionary"]
+    n = 0
+    with flexopen(features_tsv, "rt") as rf, open(out_tsv, "wt") as wf:
+        for line in rf:
+            toks = line.rstrip("\r\n").split("\t")
+            if line.startswith("#") or toks[0] not in known:
+                continue
+            if len(toks) < 2:
+                raise ValueError(f"{features_tsv} has no total count for feature '{toks[0]}'; cooc-init needs one.")
+            wf.write(f"{toks[0]}\t{toks[1]}\n")
+            n += 1
+    if n == 0:
+        raise ValueError(f"No feature of {features_tsv} is in {hex_json}.")
+    return n
 
 def _append_with_tmpdir(cmds, tmp_dir, cmd):
     """Append `cmd` run with TMPDIR pointed at `tmp_dir`, which is removed afterwards.

@@ -19,7 +19,7 @@
       "units_json": "binned_outputs/square_002um/spatial/scalefactors_json.json"
     }
   },
-  "ficture_defaults": { "decode_scale": 2 },
+  "ficture_defaults": { "decode_scale": 2, "cooc_graph": "pixel", "cooc_pixel_size": 2 },
   "ficture": [
     { "id": "denovo", "mode": "train", "width": "12", "n_factor": "12,24,48" }
   ],

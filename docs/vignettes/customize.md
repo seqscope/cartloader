@@ -442,6 +442,7 @@ The model stage (`ficture-hex`) and the packaging stage (`cartload`) have no `ex
 | Setting | Settable? | How |
 |---|---|---|
 | Hexagon width, factor counts | yes | `--width`, `--n-factor`; `ficture` entries `width`, `n_factor` |
+| Starting model of the training (random or molecule co-occurrence) | yes | `--cooc-init`; `cooc_init` in a `ficture` entry or `ficture_defaults` ([details](../reference/run_together_inputs.md#cooc-init)) |
 | Reference models | yes | `--project-models`; `ficture` entries with `"mode": "project"` |
 | Model gene filters | yes | `--include-feature-list`, `--exclude-feature-list`, `--exclude-feature-regex` (one set per run, not per model) |
 | Ingest gene filters | yes | `--ingest-*-feature-list`, `--ingest-*-feature-regex` |
