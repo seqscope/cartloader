@@ -89,9 +89,10 @@ It operates on a **local `--cartl-dir`** or an already-uploaded **`--s3-dir`** (
 **Annotator:**
 
 - `--api-type` (str): `claude`, `openai`, `google`, or `umgpt` (default: `claude`).
-- `--model` (str): LLM model name (default: `claude-opus-4-8`; with `--deep`, the `annotate_factors_with_llm` default for the API type, e.g. `claude-opus-5-5` for `claude`).
+- `--model` (str): LLM model name (default: that of the annotator for `--api-type`: `claude-opus-5-6` for `claude`, `gpt-6.2-sol` for `openai`, `gemini-4-neon` for `google`, `claude-opus-5-6` for `umgpt`).
 - `--threads` (int): Annotation threads (default: `1`).
 - `--deep` (flag): Use `annotate_factors_with_llm` instead of `annotate_bulk_de_with_ai`.
+- `--spatial` (flag): `--deep`: add [where the factors lie](./annotate_factors_with_llm.md#spatial-evidence) to the evidence.
 - `--effort` (str): `--deep` reasoning effort: `low`, `medium`, `high`, `xhigh`, or `max` (default: `high`).
 - `--sample-sheet` (str): `--deep` with `--multi-sample`: TSV with `id` and `tissue` columns (blank, `-`, `.`, or `NA` mean unset).
 

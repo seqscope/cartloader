@@ -7,15 +7,47 @@
 
 `annotate_factors_with_llm` labels the latent factors of a cartloader run (cell types or transcriptional programs) with a generative LLM that sees **all factors at once**, so it can contrast factors and answer `Unresolved` when the evidence is weak. For each factor it returns a best-guess label, kind (cell type or program), compartment, confidence, key genes, rationale, and alternative interpretations when the markers support more than one reading. It writes an alias TSV in the same format as `annotate_bulk_de_with_ai` (a drop-in for the catalog's `alias_ai` key), a per-factor annotation table, and a self-contained interactive HTML report.
 
-Evidence per factor:
+Evidence per factor, computed from its **decoded counts** (the pixel pseudobulk; the sum over samples in a multi-sample run), or from the factor model when there is no pseudobulk:
 
-- marker genes: the top `--top-n` genes by chi-square and by fold enrichment, interleaved;
-- abundance (share of counts), DE support (number of enriched genes), and per-gene specificity (needs the model matrix);
+- marker genes: 2 × `--top-n` genes ranked by expression × log enrichment, which favors genes that are both well expressed and enriched;
+- specific genes: the `--top-n` most enriched further genes among those with enough counts;
+- co-expressed genes: `--top-n` further genes that are enriched in the factor's pixels although the factor model does not assign them to it. They are an independent check (see [Unresolved factors](#unresolved-factors));
+- abundance (share of counts), DE support (number of enriched genes), and per-gene specificity;
 - multi-sample: which samples and tissues hold the factor, and its top genes within each sample.
 
 All factors are sent in one call by default; a call whose answer exceeds the output budget is split in halves automatically.
 
 ---
+## Unresolved factors
+
+A factor is named when several of its genes belong to the same cell type, structure, or program, even if other genes do not fit. Two identities that are each supported by several genes are named as a mixture. `Unresolved` is used when no such group of genes exists; one well-known marker among unrelated genes is not enough.
+
+A factor model of a sparse dataset assigns most low-expressed genes to a single factor each, so a factor that holds almost no molecules can still list a famous marker gene at the top. If the factor were that cell type, the cell type's other genes would be enriched in the same pixels. That is what the co-expressed genes show.
+
+**Marker check.** For every label, the LLM also lists 10 typical markers from general knowledge. The command then looks in the decoded counts. A label is supported when at least 3 of its typical markers are among the factor's listed genes, or when the markers that the LLM was not shown are at least 2x enriched. A low-confidence label that is not supported is set to `Unresolved`; the label stays in the alternatives, and the rationale says why. A label with higher confidence is kept, with a warning in the log. The result is in the `marker_check` column. `--no-marker-check` keeps all labels. The check needs the decoded counts and the factor model.
+
+Many `Unresolved` factors usually mean that the model has more factors than the data supports. The log and the report (**Run details**) list the factors that each hold less than 0.01% of the decoded counts. If there are many, use a model with fewer factors.
+
+---
+## Spatial evidence (`--spatial`) {#spatial-evidence}
+
+By default the LLM sees genes and abundance, not where a factor lies. With `--spatial` it also gets, for every factor:
+
+- **Neighbors**: up to 5 factors that are over-represented around the places richest in the factor, with their enrichment, the number of samples in which that holds (at least half), and how many factors have the same neighbor. A neighbor that many factors have is usually a diffuse factor and says little, so the most particular neighbors come first.
+- **Clustering**: how much more often these places lie next to each other than by chance. Compact structures and layers are high; scattered cells and noise are lowest.
+
+The LLM is told that genes decide the label: location may favor one of the readings that the genes allow, or change the confidence, but a factor is not named after its neighbors. The values are in the `neighbors` and `clustering` columns of the `.annotations.tsv` file and in the report.
+
+| Model | File read (from `pmtiles` in `catalog.yaml`) | Places of a factor |
+|---|---|---|
+| Factor model | Hexagons (`hex`, `hex_coarse`), with the probability of every factor | The 1% of hexagons richest in it |
+| Cell clusters | Cells (`cells`), one cluster each | Its cells; neighbors are the 10 nearest cells within 50 µm |
+| Visium HD square-bin clusters | Square bins (`boundaries`), one cluster each | Its bins |
+
+Of each file, only the lowest zoom level that still holds every hexagon or cell is read.
+
+A model without such a file is annotated without spatial evidence, with a warning. Images (H&E, DAPI) are not used. In factors with very few molecules, location is mostly noise too, so do not expect `--spatial` to resolve them.
+
 ## Requirements
 
 - Packaged factor files, addressed by a prefix (see [Inputs](#inputs)): a model matrix (`-model.tsv`) and/or a DE table (`-bulk-de.tsv` or `-de.tsv`; computed from the model when absent).
@@ -29,7 +61,7 @@ Point `--prefix` at a factor prefix of a packaged directory:
 
 | Run | Example prefix | Files read |
 |---|---|---|
-| Single sample | `cartl/<sample>/t18-f192` | `<prefix>-bulk-de.tsv`, `<prefix>-model.tsv` |
+| Single sample | `cartl/<sample>/t18-f192` | `<prefix>-bulk-de.tsv`, `<prefix>-model.tsv`, `<prefix>-pixel-pseudobulk.tsv.gz` (if present) |
 | Multi-sample root | `cartl/t12-f192` | `<prefix>-de.tsv`, `<prefix>-model.tsv`, and each sample's `<multi_id>-<sample>/t12-f192-pixel-pseudobulk.tsv.gz` |
 
 `<prefix>-rgb.tsv`, when present, gives each factor its CartoScope color in the report. For the factor model, `-model.tsv`, `-model.tsv.gz`, or `-pseudobulk.tsv.gz` is used, whichever exists first.
@@ -84,7 +116,8 @@ Its options: `--organism`, `--tissue` (one or more), `--out`, `--api-type` (all 
 
 - `--prefix` (str): Factor prefix (see [Inputs](#inputs)).
 - `--model` (str): Factor model matrix TSV, gene × factor (default: from `--prefix`).
-- `--de` (str): Bulk DE TSV (default: from `--prefix`; computed from the model when absent).
+- `--de` (str): Bulk DE TSV (default: from `--prefix`). Used only without a factor model, or with `--primary-rank` / `--secondary-rank`.
+- `--pseudobulk` (str): Single sample: counts decoded to each factor, gene × factor (default: `<prefix>-pixel-pseudobulk.tsv.gz` if present).
 - `--rgb` (str): Factor color table (default: `<prefix>-rgb.tsv` if present).
 - `--out` (str): Output alias TSV (default: `<prefix>-alias-ai.tsv`); companion files share its stem. Required without `--prefix`.
 - `--organism` (str, required): e.g., `human`, `mouse`.
@@ -106,15 +139,17 @@ Its options: `--organism`, `--tissue` (one or more), `--out`, `--api-type` (all 
 
     **Evidence**:
 
-    - `--primary-rank` / `--secondary-rank` (str): DE ranking columns (default: `Chi2` / `FoldChange`).
-    - `--top-n` (int): Top genes per ranking column (default: `10`).
+    - `--top-n` (int): `N`: 2`N` marker genes, `N` specific genes, and `N` co-expressed genes per factor (default: `10`).
+    - `--primary-rank` / `--secondary-rank` (str): Rank marker genes by these columns of the DE table instead, `N` genes each, interleaved (e.g. `Chi2` and `FoldChange`).
     - `--min-marker-gene-count` (int): Factors with fewer marker genes are left `Unresolved` without an API call (default: `5`).
     - `--no-specificity` (flag): Omit per-gene specificity.
+    - `--spatial` (flag): Add [where the factors lie](#spatial-evidence) to the evidence. Needs `--prefix`, and the Python packages `pmtiles` and `mapbox-vector-tile` (part of `[ai]`).
+    - `--no-marker-check` (flag): Keep low-confidence labels that the [marker check](#unresolved-factors) does not support.
     - `--no-sample-markers` (flag): Multi-sample: omit per-sample marker genes.
 
     **LLM**:
 
-    - `--model-name` (str): LLM model (defaults: `claude-opus-5-5` for `claude`, `gpt-5.4-mini` for `openai`, `gpt-5-mini` for `umgpt`, `gemini-3.5-flash` for `google`).
+    - `--model-name` (str): LLM model (defaults: `claude-opus-5-6` for `claude`, `gpt-6.2-sol` for `openai`, `claude-opus-5-6` for `umgpt`, `gemini-4-neon` for `google`).
     - `--effort` (str): Reasoning effort: `low`, `medium`, `high`, `xhigh`, `max` (default: `high`).
     - `--max-factors-per-call` (int): Factors per call; `0` sends all factors in one call (default: `0`).
     - `--max-output-tokens` (int): Output budget per call (defaults: `128000` for `claude`/`openai`, `64000` for `umgpt`/`google`).
@@ -139,7 +174,7 @@ Its options: `--organism`, `--tissue` (one or more), `--out`, `--api-type` (all 
 With the default stem `<prefix>-alias-ai`:
 
 - `<stem>.tsv`: Alias TSV (`index`, `alias`); duplicate aliases get `_1`, `_2`, … suffixes and unresolved factors are `Unresolved`.
-- `<stem>.annotations.tsv`: One row per factor with `status` (`assigned`, `ambiguous`, `unfitted`), alias, label, kind, compartment, confidence, key genes, alternatives, rationale, and evidence columns.
+- `<stem>.annotations.tsv`: One row per factor with `status` (`assigned`, `ambiguous`, `unfitted`), alias, label, kind, compartment, confidence, key genes, alternatives, rationale, `marker_check`, and evidence columns.
 - `<stem>.html`: Self-contained report with an overview, the factor table, interactive dotplots, and run details.
 - `<stem>.llm/`: Requests and responses of every LLM call (reused on re-runs unless `--no-reuse`).
 - `<stem>.candidates.json`: The merged candidate list (with `--candidates auto`).

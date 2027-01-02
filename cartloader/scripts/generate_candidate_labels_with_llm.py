@@ -30,8 +30,8 @@ import requests
 
 API_KEY_ENV = {"claude": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "umgpt": "UMGPT_API_KEY",
                "google": "GEMINI_API_KEY"}
-DEFAULT_MODEL = {"claude": "claude-opus-5-5", "openai": "gpt-5.4-mini", "umgpt": "gpt-5-mini",
-                 "google": "gemini-3.5-flash"}
+DEFAULT_MODEL = {"claude": "claude-opus-5-6", "openai": "gpt-6.2-sol", "umgpt": "claude-opus-5-6",
+                 "google": "gemini-4-neon"}
 DEFAULT_BASE_URL = {"openai": "https://api.openai.com/v1", "umgpt": "https://api.toolkit.umgpt.umich.edu/v1"}
 ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # First anthropic release whose messages.stream accepts output_config (effort + JSON-schema output)
@@ -181,11 +181,14 @@ def complete_json(args, system, prompt, schema):
         kwargs = {"model": args.model_name, "max_tokens": args.max_output_tokens, "system": system,
                   "messages": [{"role": "user", "content": prompt}],
                   "output_config": {"effort": args.effort, "format": {"type": "json_schema", "schema": schema}}}
-        stream_cm = (client.messages.stream(**kwargs) if args.no_fallbacks else client.beta.messages.stream(
-            betas=[ANTHROPIC_FALLBACK_BETA], extra_body={"fallbacks": "default"}, **kwargs))
-        with stream_cm as stream:
-            message = stream.get_final_message()
-        if message.stop_reason in ("refusal", "max_tokens"):
+        for _ in range(2):
+            stream_cm = (client.messages.stream(**kwargs) if args.no_fallbacks else client.beta.messages.stream(
+                betas=[ANTHROPIC_FALLBACK_BETA], extra_body={"fallbacks": "default"}, **kwargs))
+            with stream_cm as stream:
+                message = stream.get_final_message()
+            if message.stop_reason != "schema_enforcement_failed":  # Opus 5.6 and later; resending can work
+                break
+        if message.stop_reason in ("refusal", "max_tokens", "schema_enforcement_failed"):
             raise RuntimeError(f"Claude stopped with {message.stop_reason}")
         text = next(b.text for b in message.content if b.type == "text")
         return json.loads(text), message.model, {"input_tokens": message.usage.input_tokens,

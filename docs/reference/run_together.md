@@ -197,9 +197,12 @@ Uploading to Zenodo is not a `run_together` stage; use [`upload_zenodo`](./uploa
 | Option | `--anno` default | `--anno-deep` default |
 |--------|------------------|-----------------------|
 | `--anno-api-type` | `umgpt` | `claude` |
-| `--anno-model` | `claude-opus-4-7` | `claude-opus-5-5` |
+| `--anno-model` | by provider, see below | by provider, see below |
 | `--anno-effort` | — | `high` (`low`, `medium`, `high`, `xhigh`, `max`) |
+| `--spatial` | — | off; adds [where the factors lie](./annotate_factors_with_llm.md#spatial-evidence) to the evidence |
 | `--anno-threads` | `10` | `10` |
+
+The default `--anno-model` depends on the provider: `claude-opus-5-6` for `claude` and `umgpt`, `gpt-6.2-sol` for `openai`, `gemini-4-neon` for `google`.
 
 A joint run annotates the shared factors **once** at the `cartl/` root (`--multi-sample`) and reuses them in every sample. Factors that already carry `alias` (e.g. from a cell analysis `alias` file) or `alias_ai` are skipped.
 
@@ -510,7 +513,7 @@ cartloader run_together <original options> --max-point-tile-bytes 6000000
 
 ### Publish
 
-`--anno`, `--anno-deep`, `--redo-anno`, `--tissue`, `--organism`, `--anno-api-type`, `--anno-model`, `--anno-effort`, `--anno-threads`, `--s3-upload`, `--collection`, `--batch`, `--s3-prefix`, `--aws-profile`, `--aws`, `--s3-jobs`: see [Publishing](#publishing). An annotation or upload option given without `--anno` / `--s3-upload` prints a `WARNING:` that it has no effect.
+`--anno`, `--anno-deep`, `--redo-anno`, `--tissue`, `--organism`, `--anno-api-type`, `--anno-model`, `--anno-effort`, `--spatial`, `--anno-threads`, `--s3-upload`, `--collection`, `--batch`, `--s3-prefix`, `--aws-profile`, `--aws`, `--s3-jobs`: see [Publishing](#publishing). An annotation or upload option given without `--anno` / `--s3-upload` prints a `WARNING:` that it has no effect.
 
 ---
 ## Not settable from run_together

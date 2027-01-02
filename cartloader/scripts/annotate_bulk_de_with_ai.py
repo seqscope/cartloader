@@ -26,10 +26,10 @@ UMGPT_MODEL_ENV = "UMGPT_MODEL"
 # -----------------------------
 # Defaults
 # -----------------------------
-DEFAULT_OPENAI_MODEL = "gpt-5.4-mini"
-DEFAULT_GOOGLE_MODEL = "gemini-3.5-flash"
-DEFAULT_ANTHROPIC_MODEL = "claude-opus-4-8"
-DEFAULT_UMGPT_MODEL = "gpt-5-mini"
+DEFAULT_OPENAI_MODEL = "gpt-6.2-sol"
+DEFAULT_GOOGLE_MODEL = "gemini-4-neon"
+DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-6"
+DEFAULT_UMGPT_MODEL = "claude-opus-5-6"
 
 # U-M GPT Toolkit gateway (OpenAI-compatible). The working API root ends in /v1;
 # the /responses endpoint serves all model families (GPT, Claude, Gemini) with
@@ -273,7 +273,7 @@ def call_claude(prompt: str, model_name: str, request_timeout: int, max_retries:
 
     payload = {
         "model": model,
-        "max_tokens": 256,
+        "max_tokens": 16000,  # includes thinking, which Opus 5.5 and later cannot turn off
         "messages": [{"role": "user", "content": prompt}],
     }
 

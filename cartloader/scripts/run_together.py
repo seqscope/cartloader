@@ -2813,8 +2813,9 @@ def _cmd_rgb_image(cfg, s, iid, src, cart_dir, settings):
 
 # Annotation tool defaults: --anno runs annotate_bulk_de_with_ai (one call per factor),
 # --anno-deep runs annotate_factors_with_llm (all factors in one deep-reasoning call + report).
-ANNO_DEFAULTS = {False: {"api_type": "umgpt", "model": "claude-opus-4-7"},
-                 True: {"api_type": "claude", "model": "claude-opus-5-5"}}
+ANNO_API_TYPE = {False: "umgpt", True: "claude"}   # default --anno-api-type: --anno, --anno-deep
+ANNO_MODEL = {"claude": "claude-opus-5-6", "openai": "gpt-6.2-sol", "google": "gemini-4-neon",
+              "umgpt": "claude-opus-5-6"}          # default --anno-model of each --anno-api-type
 
 
 def anno_tissue_sheet(mkdir, grp, args):
@@ -2834,8 +2835,10 @@ def cmd_anno(cart_dir, args, multi=False, tissue=None, tissue_sheet=None):
     With --anno-deep, `tissue_sheet` (joint run) or `tissue` (one sample) give the
     tissue context; otherwise --tissue applies to every sample."""
     deep = bool(args.anno_deep)
-    api_type = args.anno_api_type or ANNO_DEFAULTS[deep]["api_type"]
-    model = args.anno_model or ANNO_DEFAULTS[deep]["model"]
+    api_type = args.anno_api_type or ANNO_API_TYPE[deep]
+    model = args.anno_model or ANNO_MODEL.get(api_type)
+    if not model:
+        sys.exit(f"ERROR: --anno-api-type must be one of {', '.join(ANNO_MODEL)} (got {api_type}).")
     tissue = tissue or args.tissue
     cmd = (f"cartloader anno_cartload_folder --cartl-dir {cart_dir} "
            + ("--multi-sample " if multi else "")
@@ -2846,6 +2849,8 @@ def cmd_anno(cart_dir, args, multi=False, tissue=None, tissue_sheet=None):
         cmd += " --overwrite"
     if deep:
         cmd += f" --deep --effort {args.anno_effort or 'high'}"
+        if args.spatial:
+            cmd += " --spatial"
         if tissue_sheet:
             cmd += f" --sample-sheet {tissue_sheet}"
     return cmd
@@ -4543,13 +4548,16 @@ def parse_arguments(_args):
                                                                "the fallback for samples without a `tissue` column/key)")
     pub.add_argument("--organism", type=str, default=None, help="Organism/species for --anno (required for --anno)")
     pub.add_argument("--anno-api-type", type=str, default=None,
-                     help=f"AI annotation API type (default: {ANNO_DEFAULTS[False]['api_type']}; "
-                          f"{ANNO_DEFAULTS[True]['api_type']} with --anno-deep)")
+                     help=f"AI annotation API type (default: {ANNO_API_TYPE[False]}; "
+                          f"{ANNO_API_TYPE[True]} with --anno-deep)")
     pub.add_argument("--anno-model", type=str, default=None,
-                     help=f"AI annotation model (default: {ANNO_DEFAULTS[False]['model']}; "
-                          f"{ANNO_DEFAULTS[True]['model']} with --anno-deep)")
+                     help="AI annotation model (default by --anno-api-type: "
+                          + ", ".join(f"{m} for {a}" for a, m in ANNO_MODEL.items()) + ")")
     pub.add_argument("--anno-effort", type=str, default=None,
                      help="--anno-deep: reasoning effort (low, medium, high, xhigh, max; default: high)")
+    pub.add_argument("--spatial", action="store_true",
+                     help="--anno-deep: add where the factors lie to the evidence (the factors next to each one, and how "
+                          "clustered it is)")
     pub.add_argument("--anno-threads", type=int, default=10, help="AI annotation threads (default: 10)")
     # S3 upload
     pub.add_argument("--collection", type=str, default=None, help="Collection name (default: the parent folder name of "
@@ -4598,10 +4606,10 @@ def plan_and_run(args, cfg):
         return [f"--{n.replace('_', '-')}" for n in names if getattr(args, n) != getattr(defaults, n)]
     unused = []
     if not args.anno:
-        unused.append((given("tissue", "organism", "anno_api_type", "anno_model", "anno_effort",
+        unused.append((given("tissue", "organism", "anno_api_type", "anno_model", "anno_effort", "spatial",
                              "anno_threads"), "--anno or --anno-deep"))
     elif not args.anno_deep:
-        unused.append((given("anno_effort"), "--anno-deep"))
+        unused.append((given("anno_effort", "spatial"), "--anno-deep"))
     if not args.s3_upload:
         unused.append((given("collection", "batch", "s3_prefix", "aws"), "--s3-upload"))
     for flags, needs in unused:

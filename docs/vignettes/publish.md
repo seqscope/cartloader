@@ -284,8 +284,7 @@ AI labels are suggestions. Check them against the marker genes before you rely o
 | What it writes | `<model>-alias-ai.tsv` | `<model>-alias-ai.tsv`, plus `<model>-alias-ai.annotations.tsv` (label, confidence, alternatives, evidence), an HTML report `<model>-alias-ai.html`, and a folder `<model>-alias-ai.llm/` with the saved requests and responses |
 | Must be given | `--tissue` and `--organism` | `--organism`; and `--tissue` unless every sample has a `tissue` value in the sample sheet or config |
 | Default provider (`--anno-api-type`) | `umgpt` | `claude` |
-| Default model (`--anno-model`) | `claude-opus-4-7` | `claude-opus-5-5` |
-| Other options | `--anno-threads` (default `10`) | `--anno-threads` (default `10`), `--anno-effort` (`low`, `medium`, `high`, `xhigh`, `max`; default `high`) |
+| Other options | `--anno-threads` (default `10`) | `--anno-threads` (default `10`), `--anno-effort` (`low`, `medium`, `high`, `xhigh`, `max`; default `high`), `--spatial` ([where the factors lie](../reference/annotate_factors_with_llm.md#spatial-evidence)) |
 
 `--anno-deep` implies `--anno`; give one or the other.
 
@@ -299,17 +298,17 @@ Each request is billed by the provider you choose. No cost figure is given here 
 
 `--anno-api-type` selects the provider. The API key is read from an environment variable; `run_together` does not check that it is set, so a missing key only fails when the `anno` stage starts, after all the analysis.
 
-| `--anno-api-type` | Provider | Environment variable |
-|---|---|---|
-| `claude` | Anthropic | `ANTHROPIC_API_KEY` |
-| `openai` | OpenAI | `OPENAI_API_KEY` |
-| `google` | Google Gemini | `GEMINI_API_KEY` |
-| `umgpt` | U-M GPT Toolkit, a University of Michigan gateway (`https://api.toolkit.umgpt.umich.edu/v1`) | `UMGPT_API_KEY` |
+| `--anno-api-type` | Provider | Environment variable | Default model (`--anno-model`) |
+|---|---|---|---|
+| `claude` | Anthropic | `ANTHROPIC_API_KEY` | `claude-opus-5-6` |
+| `openai` | OpenAI | `OPENAI_API_KEY` | `gpt-6.2-sol` |
+| `google` | Google Gemini | `GEMINI_API_KEY` | `gemini-4-neon` |
+| `umgpt` | U-M GPT Toolkit, a University of Michigan gateway (`https://api.toolkit.umgpt.umich.edu/v1`) | `UMGPT_API_KEY` | `claude-opus-5-6` |
 
 Two things to know before the first run:
 
 - **`--anno` defaults to `umgpt`**, which only works with a University of Michigan key. Anyone else must pass `--anno-api-type` (`claude`, `openai` or `google`).
-- **The default model name is sent to whichever provider you choose.** The defaults are Claude model names, so with `--anno-api-type openai` or `google` also pass `--anno-model` with a model of that provider.
+- **`claude-opus-5-6`, the default for `claude`, needs 30-day data retention** on the Anthropic side. If your organization has a zero-data-retention agreement, pass `--anno-model claude-opus-5-5`.
 
 A local installation needs the optional `[ai]` packages (see [Installation](../installation.md)). The Docker image `hyunminkang/cartloader` already includes them.
 
@@ -362,7 +361,7 @@ For samples from different tissues in one joint run, use `--anno-deep` and add a
 
 Repeating the command does nothing once a run is annotated. To replace the AI labels (another provider or model, or a switch between `--anno` and `--anno-deep`), repeat the command with the new annotation options and add `--redo-anno --only anno,upload`. Labels you supplied yourself are kept. The [`run_together` reference](../reference/run_together.md) describes `--redo-anno` in full.
 
-If the output is already on S3, [`update_deployed`](../reference/update_deployed.md) makes its labels again without the run directory, and keeps a local copy of the old ones.
+If the output is already on S3, [`update_deployed`](../reference/update_deployed.md) can make its labels again, and add or replace background images, without the run directory. It keeps a local copy of what it replaces.
 
 ---
 

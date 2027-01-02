@@ -11,11 +11,17 @@ Samples of a multi-sample run come from multi-catalog.yaml next to the prefix or
 sub-directories that hold a pseudobulk for the prefix. The tissue of every sample is --tissue, or the `tissue`
 column of --sample-sheet (the run_together sample sheet, matched by `id`) for pan-tissue runs.
 
-Evidence per factor:
-  * marker genes: union of the top-N genes by chi-square and by fold enrichment, interleaved (as in
-    annotate_bulk_de_with_ai.py)
+Evidence per factor, from its decoded counts (the pixel pseudobulk; the sum over samples in a multi-sample run), or
+from the factor model when there is no pseudobulk:
+  * marker genes: ranked by expression x log enrichment (relative entropy). A factor model puts most low-expressed
+    genes into a single factor, so the genes with the highest fold change are mostly noise
+  * specific genes: the most enriched genes among those with enough counts
+  * co-expressed genes: enriched in the factor's pixels although the model does not assign them to it. They are an
+    independent check: one marker gene that landed in a noise factor comes without its usual companions
   * abundance (share of counts), DE support (number of enriched genes), per-gene specificity
   * multi-sample: which samples/tissues hold the factor and its top genes within each sample
+  * --spatial: which factors lie next to it and how clustered it is, from the hexagons, cells or square bins that
+    cartloader packaged (cartloader.utils.spatial_evidence)
 
 All factors are labelled together in one deep-reasoning call (split in halves automatically only if the answer
 does not fit the output budget), so the model contrasts factors and may answer "Unresolved". For each factor it
@@ -60,23 +66,32 @@ import numpy as np
 import pandas as pd
 import requests
 
+from cartloader.utils.spatial_evidence import neighbor_text, spatial_evidence, spatial_file
+
 # -----------------------------
 # Defaults
 # -----------------------------
 API_KEY_ENV = {"claude": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "umgpt": "UMGPT_API_KEY",
                "google": "GEMINI_API_KEY"}
-DEFAULT_MODEL = {"claude": "claude-opus-5-5", "openai": "gpt-5.4-mini", "umgpt": "gpt-5-mini",
-                 "google": "gemini-3.5-flash"}
+DEFAULT_MODEL = {"claude": "claude-opus-5-6", "openai": "gpt-6.2-sol", "umgpt": "claude-opus-5-6",
+                 "google": "gemini-4-neon"}
 DEFAULT_BASE_URL = {"openai": "https://api.openai.com/v1", "umgpt": "https://api.toolkit.umgpt.umich.edu/v1"}
 DEFAULT_MAX_OUTPUT_TOKENS = {"claude": 128000, "openai": 128000, "umgpt": 64000, "google": 64000}
 ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # First anthropic release whose messages.stream accepts output_config (effort + JSON-schema output)
 ANTHROPIC_MIN_VERSION = "0.77.0"
-PROMPT_VERSION = "joint.v2"
+PROMPT_VERSION = "joint.v3"
 
 GENE_COLUMN_ALIASES = ("gene", "feature", "gene_id", "geneid")
 PSEUDOCOUNT = 0.5
 CHI2_PVAL_MAX = 1e-3
+MIN_RATIO = 1.5               # enrichment a marker gene needs
+MIN_COUNT = 10                # counts a marker gene needs in the factor
+SPECIFIC_MIN_SHARE = 3e-4     # share of the factor's counts that a "specific" gene needs
+CHECK_MIN_SHOWN = 3           # marker check: a label passes with this many typical markers among the factor's genes,
+CHECK_MIN_RATIO = 2.0         # or when the typical markers that were not shown to the LLM are this enriched
+CHECK_MIN_COUNT = 5
+NEAR_EMPTY_SHARE = 1e-4       # factors below this share of the decoded counts are reported as nearly empty
 UNRESOLVED = "Unresolved"
 CONFIDENCE_LEVELS = {"high": 0.9, "medium": 0.6, "low": 0.3}
 MODE_DESCRIPTIONS = {
@@ -91,14 +106,18 @@ COMPARTMENTS = ("epithelial", "immune", "stromal", "vascular", "neural", "progra
 DE_SUFFIXES = ("-bulk-de.tsv", "-de.tsv", "-bulk-de.tsv.gz", "-de.tsv.gz")
 MODEL_SUFFIXES = ("-model.tsv", "-model.tsv.gz", "-pseudobulk.tsv.gz")
 PSEUDOBULK_SUFFIXES = ("-pixel-pseudobulk.tsv.gz", "-pseudobulk.tsv.gz")
+DECODED_SUFFIXES = ("-pixel-pseudobulk.tsv.gz", "-pixel-pseudobulk.tsv")
 RGB_SUFFIX = "-rgb.tsv"
 ALIAS_SUFFIX = "-alias-ai.tsv"
+SPATIAL_SUFFIXES = (".pmtiles", "-cells.pmtiles")
 SHEET_UNSET = {"", "-", ".", "NA"}
 SHEET_ID_COLUMNS = ("id", "sample", "sample_id")
 SHEET_TISSUE_COLUMNS = ("tissue", "tissue_context")
 
 # Joint annotator prompt. v1 is jevanno's evaluated prompt (prompts/joint.v1.txt); v2 keeps its evidence and
-# rules and adds alternative interpretations, compartment, key genes and a dataset summary.
+# rules and adds alternative interpretations, compartment, key genes and a dataset summary; v3 ranks genes by
+# expression x enrichment in the decoded counts, adds specific and co-expressed genes, and replaces the rule for
+# "Unresolved" (instruction 5).
 JOINT_PROMPT = """# SYSTEM
 You are an expert in single-cell and spatial transcriptomics and in ${organism} tissue biology. You annotate the latent factors of a factor model (topic model) fitted to spatial transcriptomics. Each factor is a gene program: it may correspond to a cell type or cell state, or to a transcriptional program shared by several cell types. You annotate all factors of a dataset together, using the contrasts between factors to decide what each one is.
 
@@ -108,7 +127,7 @@ Tissue context(s) of the dataset: ${tissue_summary}
 Annotation mode: ${mode_description}
 
 How to read the evidence
-- marker_genes: the factor's most characteristic genes, most characteristic first. They interleave the top genes by chi-square significance and the top genes by fold enrichment against all other factors, so the list mixes abundant markers with highly specific rare ones.
+${marker_notes}
 ${evidence_notes}
 Candidate labels (${candidate_rule}). Format: label [kind]: canonical markers
 ${candidates_block}
@@ -121,7 +140,7 @@ Instructions
 2. ${label_rule}
 3. Compare factors with each other. When two factors share a biological identity, give them labels that state what distinguishes them (state, program, subtype or sample of origin), not identical labels.
 4. A factor can be a program rather than a cell type (e.g. cell cycle, interferon response, hypoxia, stress). Choose the kind that best explains its marker genes.
-5. If the marker genes do not support any coherent identity, use the label "Unresolved" with kind "unresolved" and low confidence. Do not guess.
+5. Judge a factor by the genes that agree with each other, not by those that do not fit: factors of a sparse dataset also collect unrelated low-expressed genes, and these are no evidence against a label. Look for genes of one cell type, structure or program across all the gene lists of the factor. When several agree, name it, with confidence "low" if few do or the rest is noise. When two identities are each supported by several genes, name the mixture (e.g. "Endothelial and ependymal cells"). Use the label "Unresolved" with kind "unresolved" and low confidence only when no such group of genes exists. One well-known marker among unrelated genes is not enough for a label, however high it ranks: name it in the rationale instead.
 6. confidence: "high" when several specific markers agree, "medium" when the call is likely but partly ambiguous, "low" otherwise.
 7. alias: UpperCamelCase display name without spaces, at most 40 characters. Spell words out rather than abbreviating them (OvarianCarcinomaSERPINA5+ not OvCaSERPINA5, NaiveCentralMemoryT not NaiveCMT); keep gene symbols as written and only standard abbreviations (NK, DC, CD8, ECM).
 8. alternatives: other interpretations the marker genes also support, best first, at most 3, each with its own kind, confidence and the marker genes that support it. List one whenever a second reading is genuinely plausible: the factor read as a transcriptional program instead of a cell type or vice versa (e.g. proliferating T cells vs a G2/M cell-cycle program), two cell types that share the factor, or a cell state vs its parent type. Leave the list empty when the call is unambiguous.
@@ -129,16 +148,46 @@ Instructions
 10. key_genes: the 3-6 marker genes that most support the label.
 11. rationale: at most 200 characters naming the genes that drove the call.
 12. in_candidate_set: true only if label is copied exactly from the candidate labels.
-13. dataset_summary: 3-6 sentences on what these factors show about the dataset as a whole: the compartments and major populations represented, notable programs, sample- or tissue-specific factors, and factors that look technical or unresolved.
-
+13. typical_markers: 10 genes that a reference atlas would list first for this label, as gene symbols of the organism. Write them from general knowledge, whether or not they appear above, and do not adapt them to the factor: they are used to check the label against the data. For a mixture, give 5 per identity; for a program, its best-known genes; for "Unresolved", none.
+14. dataset_summary: 3-6 sentences on what these factors show about the dataset as a whole: the compartments and major populations represented, notable programs, sample- or tissue-specific factors, and factors that look technical or unresolved.
+${spatial_rule}
 Return only the JSON object required by the schema.
 """
 
+SPATIAL_RULE = (
+    "15. The spatial evidence supports or weakens a reading, but genes decide the label. Use it to choose between "
+    "readings that the genes allow, to tell similar factors apart, and to adjust the confidence. Lying next to a cell "
+    "type is not being that cell type: never name a factor after its neighbors when its own genes do not show it, and "
+    "do not put genes of a neighbor in key_genes. Say in the rationale when location drove the choice.\n"
+)
+EVIDENCE_NOTES_SPATIAL = (
+    "- spatial: where the factor lies, from its ${units} in the tissue. neighbors = factors (by id) that are "
+    "over-represented around ${places}, as \"id xfold\" over their share elsewhere, those most particular to this "
+    "factor first. listed by = how many factors have the same neighbor: one that many of the ${n} factors have is common company (often diffuse or noise) and says "
+    "little, one that few have is informative. ${per_sample}clustering = how much more often these places "
+    "lie next to each other than by chance: high = compact structures or layers; scattered cells and noise are lowest "
+    "(about ${low} in this dataset)."
+)
+MARKER_NOTES_COUNTS = (
+    "- marker_genes: the factor's most characteristic genes, most characteristic first, ranked by expression x log "
+    "enrichment against all other factors.\n"
+    "- specific_genes: further genes, ranked by enrichment alone. They often hold the identity of a rare cell type, but "
+    "in a factor with few counts many of them are chance."
+)
+MARKER_NOTES_COEXPRESSED = (
+    "\n- coexpressed_genes: further genes enriched at the factor's locations that the factor model itself does not assign "
+    "to it. They are independent support: a real cell type brings its other typical genes along, here or in the other "
+    "lists, while a marker gene that landed in a noise factor by chance stands alone."
+)
+MARKER_NOTES_DE = (
+    "- marker_genes: the factor's most characteristic genes, most characteristic first. They interleave the top genes by "
+    "${primary} and by ${secondary} against all other factors."
+)
 EVIDENCE_NOTES_SUMMARY = (
     "- abundance: the factor's share of all counts (\"major\" >= 0.5 %, \"minor\", \"trace\" < 0.1 %). "
     "de_support: how many genes are significantly enriched in the factor (\"strong\" > 150, \"moderate\", "
-    "\"weak\" <= 30). A trace factor with weak support and marker genes that share no coherent biology is "
-    "usually noise or a very rare population: say so with low confidence rather than forcing a label."
+    "\"weak\" <= 30). counts: the number of transcripts of the factor. A trace factor can be a real rare "
+    "cell type (then several of its genes agree) or noise."
 )
 EVIDENCE_NOTES_MULTI = (
     "- found_in / distribution: which Samples hold the factor. \"specific\" = essentially one Sample, "
@@ -154,7 +203,8 @@ EVIDENCE_NOTES_SAMPLE_MARKERS = (
 EVIDENCE_NOTES_SPECIFICITY = (
     "- marker_specificity: for each marker gene, \"exclusive\" (at least half of its expression is in this factor), "
     "\"highest\" (this factor expresses it most), \"top3\" (among its three highest factors) or \"shared\" "
-    "(other factors express it more). Exclusive and highest genes define the factor; shared genes are context."
+    "(other factors express it more). Specificity alone is no evidence of an identity: low-expressed genes are often "
+    "exclusive to one factor by chance."
 )
 
 log = logging.getLogger("annotate_factors_with_llm")
@@ -185,7 +235,8 @@ def read_gene_by_factor(path):
     df = df.set_index(df.columns[0])
     df.index = df.index.astype(str)
     df.columns = [str(c) for c in df.columns]
-    return df.astype(float)
+    df = df.astype(float)
+    return df if df.index.is_unique else df.groupby(level=0, sort=False).sum()
 
 
 def read_rgb(path):
@@ -269,8 +320,25 @@ def discover_sample_dirs(prefix, multi_catalog):
     return dict(zip(strip_common_prefix(dirs), (os.path.join(root, d) for d in dirs)))
 
 
+def find_spatial_file(folder, prefix):
+    """The PMTiles with the hexagons, cells or square bins of a model in a packaged folder, or None: from its
+    catalog.yaml, else by file name."""
+    base = os.path.basename(prefix)
+    cat = os.path.join(folder, "catalog.yaml")
+    if os.path.exists(cat):
+        import yaml
+        from cartloader.scripts.anno_cartload_folder import iter_factors
+        with open(cat, encoding="utf-8") as fh:
+            entries = iter_factors(yaml.safe_load(fh) or {})
+        names = [spatial_file(e.get("pmtiles")) for i, e in entries if str(i).replace("_", "-") == base.replace("_", "-")]
+        found = next((os.path.join(folder, n) for n in names if n), None)
+        if found and os.path.exists(found):
+            return found
+    return first_existing(os.path.join(folder, base), SPATIAL_SUFFIXES)
+
+
 def resolve_samples(args):
-    """[{name, tissue, pseudobulk}] for a multi-sample run, [] for a single-sample run."""
+    """[{name, tissue, pseudobulk, dir}] for a multi-sample run, [] for a single-sample run."""
     sheet = read_sample_sheet(args.sample_sheet) if args.sample_sheet else None
     if args.single_sample:
         if sheet:
@@ -283,9 +351,9 @@ def resolve_samples(args):
     samples = []
     for s in sheet:
         pb = s["pseudobulk"]
+        hits = [d for n, d in dirs.items() if s["name"] in (n, os.path.basename(d))
+                or os.path.basename(d).endswith("-" + s["name"])]
         if not pb:
-            hits = [d for n, d in dirs.items() if s["name"] in (n, os.path.basename(d))
-                    or os.path.basename(d).endswith("-" + s["name"])]
             if len(hits) != 1 or base is None:
                 raise ValueError(f"Sample {s['name']!r}: no `pseudobulk` column in the sheet and "
                                  f"{'no' if not hits else 'several'} matching sample directories "
@@ -296,7 +364,8 @@ def resolve_samples(args):
         tissue = s["tissue"] or args.tissue
         if not tissue:
             raise ValueError(f"No tissue for sample {s['name']!r}: add a `tissue` column to --sample-sheet or pass --tissue")
-        samples.append({"name": s["name"], "tissue": tissue, "pseudobulk": pb})
+        samples.append({"name": s["name"], "tissue": tissue, "pseudobulk": pb,
+                        "dir": hits[0] if len(hits) == 1 else os.path.dirname(pb)})
     return samples
 
 
@@ -375,11 +444,54 @@ def marker_genes(de, primary="Chi2", secondary="FoldChange", top_n=10, factors=N
     return out
 
 
+def enrichment(counts):
+    """Per gene (row) and factor (column): expression x log enrichment against all other factors (the gene's term of
+    the relative entropy), and the enrichment ratio."""
+    values = counts.to_numpy(dtype=float)
+    total, gene_total = values.sum(axis=0), values.sum(axis=1, keepdims=True)
+    inside = (values + PSEUDOCOUNT) / (total + 1)
+    outside = (gene_total - values + PSEUDOCOUNT) / (values.sum() - total + 1)
+    ratio = inside / outside
+    return inside * np.log2(ratio), ratio
+
+
+def assigned_genes(model, counts):
+    """Gene x factor booleans, aligned to `counts`: the factor model holds at least half of the gene in the factor."""
+    m = model.reindex(index=counts.index, columns=counts.columns, fill_value=0.0)
+    return m.div(m.sum(axis=1).replace(0, np.nan), axis=0).fillna(0.0) >= 0.5
+
+
+def count_markers(counts, assigned=None, top_n=10):
+    """{factor: {"marker_genes", "specific_genes", "coexpressed_genes", "n_enriched"}} from a gene x factor count
+    matrix. Genes that are not `assigned` to the factor (see assigned_genes) can be co-expressed."""
+    score, ratio = enrichment(counts)
+    values, genes = counts.to_numpy(dtype=float), counts.index.to_numpy()
+    chi2 = de_stats(values)[0]
+    enriched = (ratio >= MIN_RATIO) & (values >= MIN_COUNT) & (chi2 > _chi2_threshold(CHI2_PVAL_MAX))
+    owned = assigned.to_numpy() if assigned is not None else None
+    out = {}
+    for j, f in enumerate(counts.columns):
+        taken = np.zeros(len(genes), dtype=bool)
+
+        def pick(by, allowed, n):
+            idx = np.flatnonzero(allowed & enriched[:, j] & ~taken)
+            idx = idx[np.argsort(-by[idx, j], kind="stable")][:n]
+            taken[idx] = True
+            return genes[idx].tolist()
+
+        everything = np.ones(len(genes), dtype=bool)
+        found = {"n_enriched": int(enriched[:, j].sum()), "marker_genes": pick(score, everything, 2 * top_n)}
+        found["specific_genes"] = pick(ratio, values[:, j] >= SPECIFIC_MIN_SHARE * values[:, j].sum(), top_n)
+        found["coexpressed_genes"] = pick(score, ~owned[:, j], top_n) if owned is not None else []
+        out[str(f)] = found
+    return out
+
+
 # -----------------------------
 # Evidence
 # -----------------------------
-def factor_summaries(de, factors, matrix=None, trace=0.001, minor=0.005, weak=30, moderate=150):
-    n_de = de.groupby("factor").size()
+def factor_summaries(n_de, factors, matrix=None, trace=0.001, minor=0.005, weak=30, moderate=150):
+    """`n_de`: {factor: number of enriched genes}."""
     totals = matrix.sum(axis=0) if matrix is not None else None
     share = (totals / totals.sum()) if matrix is not None else None
     out = {}
@@ -424,6 +536,25 @@ def read_sample_pseudobulks(samples, factors):
     return matrices
 
 
+def sum_counts(matrices):
+    """Sum of gene x factor matrices that may hold different genes."""
+    total = matrices[0]
+    for m in matrices[1:]:
+        total = total.add(m, fill_value=0.0)
+    return total[matrices[0].columns]
+
+
+def read_decoded(path, factors):
+    """A single sample's pixel pseudobulk, aligned to the factors, or None."""
+    if not path:
+        return None
+    pb = read_gene_by_factor(path)
+    missing = [f for f in factors if f not in pb.columns]
+    if missing:
+        log.warning("%d factor column(s) missing from %s (treated as 0)", len(missing), path)
+    return pb.reindex(columns=factors, fill_value=0.0)
+
+
 def factor_distributions(samples, matrices, present_share=0.1, specific_share=0.8):
     """Where each factor lives: share of each sample's pixel pseudobulk, normalised across samples."""
     weights = pd.DataFrame({name: pb.sum(axis=0) / pb.to_numpy().sum() for name, pb in matrices.items()})
@@ -455,22 +586,50 @@ def per_sample_markers(matrices, dists, top_n=4, max_samples=3):
     for name, pb in matrices.items():
         if name not in wanted:
             continue
-        mk = marker_genes(compute_de(pb), top_n=top_n)
+        mk = {f: m["marker_genes"] for f, m in count_markers(pb, top_n=top_n).items()}
         for f in wanted[name]:
             if mk.get(f):
                 found.setdefault(f, {})[name] = mk[f]
     return {f: {s: d[s] for s in dists[f]["samples"] if s in d} for f, d in found.items()}
 
 
+def read_spatial(args, samples, factors):
+    """spatial_evidence() of the run. The annotation goes on without it when the files are missing."""
+    folders = {s["name"]: s["dir"] for s in samples} or {"": args.spatial_dir}
+    paths = {n: find_spatial_file(d, args.prefix) for n, d in folders.items()}
+    missing = [n or args.spatial_dir for n, p in paths.items() if not p]
+    if missing:
+        log.warning("--spatial: no hexagon, cell or square-bin PMTiles of %s in %s%s", os.path.basename(args.prefix),
+                    ", ".join(missing), "; annotating without spatial evidence" if len(missing) == len(paths) else "")
+    return spatial_evidence({n: p for n, p in paths.items() if p}, factors)
+
+
 def build_profiles(args, samples):
-    matrix = read_gene_by_factor(args.model) if args.model else None
-    de = read_de(args.de) if args.de else compute_de(matrix)
-    factors = [str(c) for c in matrix.columns] if matrix is not None else sorted(de["factor"].unique(),
-                                                                                 key=factor_sort_key)
-    markers = marker_genes(de, args.primary_rank, args.secondary_rank, args.top_n, factors)
+    model = read_gene_by_factor(args.model) if args.model else None
+    by_de = bool(args.primary_rank or args.secondary_rank) or model is None   # rank by columns of the DE table
+    de = (read_de(args.de) if args.de else compute_de(model)) if by_de else None
+    factors = [str(c) for c in model.columns] if model is not None else sorted(de["factor"].unique(),
+                                                                               key=factor_sort_key)
+    matrices = read_sample_pseudobulks(samples, factors) if samples else {}
+    decoded = sum_counts(list(matrices.values())) if samples else read_decoded(args.pseudobulk, factors)
+    if decoded is not None and not decoded.to_numpy().sum() > 0:
+        decoded = None
+    matrix = decoded if decoded is not None else model   # the counts that all evidence is computed from
+    assigned = assigned_genes(model, decoded) if decoded is not None and model is not None else None
+    if by_de:
+        ranks = (args.primary_rank or "Chi2", args.secondary_rank or "FoldChange")
+        markers = {f: {"marker_genes": g} for f, g in marker_genes(de, *ranks, args.top_n, factors).items()}
+        n_de = de.groupby("factor").size()
+        notes = Template(MARKER_NOTES_DE).substitute(primary=ranks[0], secondary=ranks[1])
+        ranking = f"top {args.top_n} by {ranks[0]} and by {ranks[1]}, interleaved"
+    else:
+        markers = count_markers(matrix, assigned, args.top_n)
+        n_de = {f: m["n_enriched"] for f, m in markers.items()}
+        notes = MARKER_NOTES_COUNTS + (MARKER_NOTES_COEXPRESSED if decoded is not None else "")
+        ranking = (f"top {2 * args.top_n} by expression x log enrichment, {args.top_n} by enrichment"
+                   + (f", {args.top_n} co-expressed" if decoded is not None else ""))
     dists, by_sample, sample_totals = {}, {}, None
     if samples:
-        matrices = read_sample_pseudobulks(samples, factors)
         sample_totals = pd.DataFrame({name: pb.sum(axis=0) for name, pb in matrices.items()})  # factor x sample
         dists = factor_distributions(samples, matrices)
         if not args.no_sample_markers:
@@ -478,8 +637,10 @@ def build_profiles(args, samples):
         tissues = list(dict.fromkeys(s["tissue"] for s in samples))
     else:
         tissues = [args.tissue]
-    spec = specificity_categories(matrix, markers) if (matrix is not None and not args.no_specificity) else {}
-    summaries = factor_summaries(de, factors, matrix)
+    spec = (specificity_categories(matrix, {f: m["marker_genes"] for f, m in markers.items()})
+            if (matrix is not None and not args.no_specificity) else {})
+    summaries = factor_summaries(n_de, factors, matrix)
+    spatial = read_spatial(args, samples, factors) if args.spatial else {}
     profiles = []
     for f in factors:
         ev = dict(summaries.get(f, {}))
@@ -490,9 +651,21 @@ def build_profiles(args, samples):
             ev["marker_specificity"] = spec[f]
         if by_sample.get(f):
             ev["markers_by_sample"] = by_sample[f]
-        profiles.append({"factor": f, "marker_genes": markers.get(f, []), "evidence": ev})
+        for k in ("specific_genes", "coexpressed_genes"):
+            if markers.get(f, {}).get(k):
+                ev[k] = markers[f][k]
+        if spatial.get(f):
+            ev["spatial"] = spatial[f]
+        profiles.append({"factor": f, "marker_genes": markers.get(f, {}).get("marker_genes", []), "evidence": ev})
     genes = set(matrix.index) if matrix is not None else set(de["gene"])
-    return SimpleNamespace(profiles=profiles, tissues=tissues, genes=genes, matrix=matrix, sample_totals=sample_totals)
+    empty = [f for f in factors if decoded is not None and summaries[f]["share"] < NEAR_EMPTY_SHARE]
+    if empty:
+        log.warning("%d of %d factors each hold less than %g%% of the decoded counts (factors %s). Most are usually "
+                    "noise; if there are many, a model with fewer factors may describe the data better", len(empty),
+                    len(factors), 100 * NEAR_EMPTY_SHARE, ", ".join(empty))
+    return SimpleNamespace(profiles=profiles, tissues=tissues, genes=genes, matrix=matrix, sample_totals=sample_totals,
+                           marker_notes=notes, ranking=ranking, near_empty=empty, assigned=assigned,
+                           counts="decoded counts" if decoded is not None else "factor model")
 
 
 # -----------------------------
@@ -542,9 +715,13 @@ def render(template, **values):
 def factor_line(p, sample_tissue):
     ev = p["evidence"]
     d = {"id": p["factor"], "marker_genes": p["marker_genes"]}
-    for k in ("abundance", "de_support"):
+    for k in ("specific_genes", "coexpressed_genes", "abundance"):
         if k in ev:
             d[k] = ev[k]
+    if "total" in ev:
+        d["counts"] = round(ev["total"])
+    if "de_support" in ev:
+        d["de_support"] = ev["de_support"]
     if "distribution" in ev:
         d["distribution"] = ev["distribution"]
         d["found_in"] = [f"{s} ({sample_tissue.get(s, '?')})" for s in ev.get("found_in_samples", [])]
@@ -552,6 +729,9 @@ def factor_line(p, sample_tissue):
         d["marker_specificity"] = ev["marker_specificity"]
     if "markers_by_sample" in ev:
         d["markers_by_sample"] = ev["markers_by_sample"]
+    if "spatial" in ev:
+        d["spatial"] = {"neighbors": [neighbor_text(nb) for nb in ev["spatial"]["neighbors"]],
+                        "clustering": ev["spatial"]["clustering"]}
     return json.dumps(d, ensure_ascii=False)
 
 
@@ -599,9 +779,10 @@ def response_schema(labels=None):
             "alternatives": {"type": "array", "items": alternative},
             "rationale": {"type": "string"},
             "in_candidate_set": {"type": "boolean"},
+            "typical_markers": genes,
         },
         "required": ["factor", "label", "alias", "kind", "compartment", "confidence", "key_genes", "alternatives",
-                     "rationale", "in_candidate_set"],
+                     "rationale", "in_candidate_set", "typical_markers"],
         "additionalProperties": False,
     }
     return {"type": "object",
@@ -609,7 +790,7 @@ def response_schema(labels=None):
             "required": ["dataset_summary", "annotations"], "additionalProperties": False}
 
 
-def prompt_context(usable, samples, tissues, candidates, organism, mode, closed):
+def prompt_context(usable, samples, tissues, candidates, organism, mode, closed, marker_notes):
     notes = []
     if any("de_support" in p["evidence"] for p in usable):
         notes.append(EVIDENCE_NOTES_SUMMARY)
@@ -619,6 +800,13 @@ def prompt_context(usable, samples, tissues, candidates, organism, mode, closed)
         notes.append(EVIDENCE_NOTES_SPECIFICITY)
     if any("markers_by_sample" in p["evidence"] for p in usable):
         notes.append(EVIDENCE_NOTES_SAMPLE_MARKERS)
+    spatial = [p["evidence"]["spatial"] for p in usable if "spatial" in p["evidence"]]
+    if spatial:
+        levels = [s["clustering"] for s in spatial if s["clustering"] is not None]
+        notes.append(Template(EVIDENCE_NOTES_SPATIAL).substitute(
+            units="hexagons, cells or square bins", places="the places richest in the factor", n=len(spatial),
+            per_sample="k/m samples = it holds in k of the m Samples with a fair part of the factor. " if samples else "",
+            low=f"{np.percentile(levels, 10):.1f}" if levels else "1"))
     labels = [c["label"] for c in candidates]
     cand_block = ("\n".join(f"- {c['label']} [{c['kind']}]: {', '.join(c['canonical_markers'][:8])}" for c in candidates)
                   if candidates else "(none provided)")
@@ -636,8 +824,8 @@ def prompt_context(usable, samples, tissues, candidates, organism, mode, closed)
     elif samples:
         tissue_summary += " (Samples: " + ", ".join(s["name"] for s in samples) + ")"
     return {"organism": organism, "tissue_summary": tissue_summary, "mode_description": MODE_DESCRIPTIONS[mode],
-            "evidence_notes": "\n".join(notes), "candidate_rule": candidate_rule, "candidates_block": cand_block,
-            "label_rule": label_rule, "schema": response_schema(labels if closed else None),
+            "marker_notes": marker_notes, "evidence_notes": "\n".join(notes), "candidate_rule": candidate_rule, "candidates_block": cand_block,
+            "label_rule": label_rule, "spatial_rule": SPATIAL_RULE if spatial else "", "schema": response_schema(labels if closed else None),
             "sample_tissue": {s["name"]: s["tissue"] for s in samples}, "usable": usable}
 
 
@@ -651,8 +839,9 @@ def build_request(ctx, batch, name):
                   + "\n".join(digest_line(p) for p in others) + "\n")
     system, user = render(
         JOINT_PROMPT, organism=ctx["organism"], tissue_summary=ctx["tissue_summary"],
-        mode_description=ctx["mode_description"], evidence_notes=ctx["evidence_notes"],
+        mode_description=ctx["mode_description"], marker_notes=ctx["marker_notes"], evidence_notes=ctx["evidence_notes"],
         candidate_rule=ctx["candidate_rule"], candidates_block=ctx["candidates_block"], label_rule=ctx["label_rule"],
+        spatial_rule=ctx["spatial_rule"],
         factors_block="\n".join(factor_line(p, ctx["sample_tissue"]) for p in batch), digest_block=digest)
     return (name, system, user, ctx["schema"], [p["factor"] for p in batch])
 
@@ -674,7 +863,7 @@ def require_anthropic():
     return anthropic
 
 
-def call_claude(system, prompt, schema, model, effort, max_tokens, fallbacks):
+def call_claude(system, prompt, schema, model, effort, max_tokens, fallbacks, resend=True):
     anthropic = require_anthropic()
 
     client = anthropic.Anthropic()
@@ -698,6 +887,11 @@ def call_claude(system, prompt, schema, model, effort, max_tokens, fallbacks):
         raise RuntimeError(f"Claude declined the request: {getattr(message, 'stop_details', None)}")
     if message.stop_reason == "max_tokens":
         raise OutputTruncated(f"Claude hit max_tokens={max_tokens}")
+    if message.stop_reason == "schema_enforcement_failed":  # Opus 5.6 and later; the JSON is unusable, resending can work
+        if not resend:
+            raise RuntimeError("Claude's answer did not match the JSON schema, twice")
+        log.warning("  the answer did not match the JSON schema; sending the request again")
+        return call_claude(system, prompt, schema, model, effort, max_tokens, fallbacks, resend=False)
     text = next(b.text for b in message.content if b.type == "text")
     usage = {"input_tokens": message.usage.input_tokens, "output_tokens": message.usage.output_tokens}
     return json.loads(text), message.model, usage
@@ -885,15 +1079,77 @@ def is_unresolved(a):
     return a["label"] == UNRESOLVED or a["kind"] == "unresolved"
 
 
-def to_annotations(profiles, usable, raw, candidate_labels, pending=None):
+def check_typical_markers(bundle, raw):
+    """{factor: (verdict, text)}: does the factor hold the typical markers of its label? The LLM named them from
+    general knowledge, so those that it was not shown test the label. "supported": enough of them are among the
+    factor's listed genes, or the others are enriched in its decoded counts; "not supported"; or "not tested".
+    Genes that the factor model assigns to the factor do not count as enriched: they are decoded to it by design."""
+    if bundle.assigned is None:
+        return {}
+    values, total = bundle.matrix, bundle.matrix.sum(axis=0)
+    gene_total, by_lower = values.sum(axis=1), {g.lower(): g for g in values.index}
+    evidence = {p["factor"]: p for p in bundle.profiles}
+    out = {}
+    for f, a in raw.items():
+        if f not in evidence or is_unresolved(a) or not a.get("typical_markers"):
+            continue
+        genes = list(dict.fromkeys(by_lower[g.lower()] for g in a["typical_markers"] if g.lower() in by_lower))
+        ev = evidence[f]["evidence"]
+        listed = {*evidence[f]["marker_genes"], *ev.get("specific_genes", []), *ev.get("coexpressed_genes", [])}
+        shown = [g for g in genes if g in listed]
+        rest = [g for g in genes if g not in listed and not bundle.assigned.at[g, f]]
+        observed = float(values.loc[rest, f].sum())
+        expected = float(gene_total[rest].sum() * total[f] / total.sum())
+        ratio = (observed + PSEUDOCOUNT) / (expected + PSEUDOCOUNT)
+        text = f"{len(shown)} of {len(genes)} typical markers listed"
+        if rest:
+            text += f"; the {len(rest)} others {ratio:.1f}x enriched"
+        if len(shown) >= CHECK_MIN_SHOWN or (rest and ratio >= CHECK_MIN_RATIO and observed >= CHECK_MIN_COUNT):
+            verdict = "supported"
+        else:
+            verdict = "not supported" if len(rest) >= CHECK_MIN_SHOWN else "not tested"
+        out[f] = (verdict, text)
+    return out
+
+
+def apply_marker_check(raw, check):
+    """Low-confidence labels that the check does not support become Unresolved; the label stays as an alternative."""
+    out, dropped, doubtful = dict(raw), [], []
+    for f, (verdict, text) in check.items():
+        a = raw[f]
+        if verdict != "not supported":
+            continue
+        if a["confidence"] != "low":
+            doubtful.append(f"{f} ({a['label']}: {text})")
+            continue
+        dropped.append(f"{f} ({a['label']})")
+        tentative = {"label": a["label"], "kind": a["kind"], "confidence": "low", "genes": list(a["key_genes"])}
+        out[f] = {**a, "label": UNRESOLVED, "alias": UNRESOLVED, "kind": "unresolved",
+                  "alternatives": [tentative, *a["alternatives"]],
+                  "rationale": f"Not {a['label']}: {text}. LLM: {a['rationale']}"}
+    if dropped:
+        log.info("Marker check: %d low-confidence label(s) set to %s, because their typical markers are not enriched: %s",
+                 len(dropped), UNRESOLVED, ", ".join(dropped))
+    if doubtful:
+        log.warning("Marker check: typical markers of these labels are not enriched; please review: %s",
+                    ", ".join(doubtful))
+    return out
+
+
+def to_annotations(profiles, usable, raw, candidate_labels, pending=None, check=None):
     usable_ids = {p["factor"] for p in usable}
+    check = check or {}
     rows = []
     for p in profiles:
         f, ev = p["factor"], p["evidence"]
-        base = {"factor": f, "marker_genes": ",".join(p["marker_genes"]), "abundance": ev.get("abundance", ""),
+        base = {"factor": f, "marker_genes": ",".join(p["marker_genes"]),
+                "specific_genes": ",".join(ev.get("specific_genes", [])),
+                "coexpressed_genes": ",".join(ev.get("coexpressed_genes", [])), "abundance": ev.get("abundance", ""),
                 "share": round(ev["share"], 6) if "share" in ev else "", "de_support": ev.get("de_support", ""),
-                "n_de": ev.get("n_de", ""), "distribution": ev.get("distribution", ""),
-                "found_in": ",".join(ev.get("found_in_samples", []))}
+                "n_de": ev.get("n_de", ""), "marker_check": ": ".join(check.get(f, ())), "distribution": ev.get("distribution", ""),
+                "found_in": ",".join(ev.get("found_in_samples", [])),
+                "neighbors": "; ".join(neighbor_text(nb) for nb in ev.get("spatial", {}).get("neighbors", [])),
+                "clustering": ev.get("spatial", {}).get("clustering", "")}
         a = raw.get(f)
         if a is None:
             why = (pending if pending and f in usable_ids else
@@ -913,8 +1169,11 @@ def to_annotations(profiles, usable, raw, candidate_labels, pending=None):
                      "alternatives": alts, "rationale": a["rationale"],
                      "in_candidate_set": (a["label"] in candidate_labels) if candidate_labels else ""})
     cols = ["factor", "status", "alias", "label", "kind", "compartment", "confidence", "key_genes", "alternatives",
-            "rationale", "in_candidate_set", "abundance", "share", "de_support", "n_de", "distribution", "found_in",
-            "marker_genes"]
+            "rationale", "marker_check", "in_candidate_set", "abundance", "share", "de_support", "n_de", "distribution",
+            "found_in",
+            "marker_genes", "specific_genes", "coexpressed_genes"]
+    if any("spatial" in p["evidence"] for p in profiles):
+        cols += ["neighbors", "clustering"]
     return pd.DataFrame(rows)[cols]
 
 
@@ -953,9 +1212,11 @@ def report_payload(bundle, table, raw, samples, summaries, calls, candidates, me
             "alternatives": [{"label": x["label"], "kind": x["kind"], "confidence": x["confidence"],
                               "genes": list(x.get("genes", []))} for x in a.get("alternatives", [])],
             "rationale": r["rationale"], "in_candidate_set": r["in_candidate_set"], "markers": p["marker_genes"],
+            "specific": ev.get("specific_genes", []), "coexpressed": ev.get("coexpressed_genes", []),
             "spec": ev.get("marker_specificity", {}), "share": ev.get("share"), "abundance": ev.get("abundance", ""),
             "de_support": ev.get("de_support", ""), "n_de": ev.get("n_de"), "distribution": ev.get("distribution", ""),
             "found_in": ev.get("found_in_samples", []), "markers_by_sample": ev.get("markers_by_sample", {}),
+            "spatial": ev.get("spatial"),
         })
     dot = None
     if bundle.matrix is not None:
@@ -964,7 +1225,7 @@ def report_payload(bundle, table, raw, samples, summaries, calls, candidates, me
         else:
             wanted = []
             for fa in factors:
-                wanted += fa["markers"] + fa["key_genes"] + [g for x in fa["alternatives"] for g in x["genes"]]
+                wanted += fa["markers"] + fa["specific"] + fa["coexpressed"] + fa["key_genes"] + [g for x in fa["alternatives"] for g in x["genes"]]
             wanted += [g for c in candidates for g in c.get("canonical_markers", [])]
             genes = [g for g in dict.fromkeys(wanted) if g in bundle.genes]
         dot = dotplot_payload(bundle.matrix, genes)
@@ -1410,8 +1671,17 @@ HTML_TEMPLATE = r"""<!doctype html>
     f.markers.forEach(g => gs.append(geneChip(g, "s-" + (f.spec[g] || "none") + (key.has(g) ? " key" : ""))));
     if (!f.markers.length) gs.append(el("span", "muted", "no marker genes"));
     td4.append(gs);
+    [["specific", f.specific], ["co-expressed", f.coexpressed]].forEach(([k, g]) => { if (!g.length) return; const d = el("div", "persample"), x = el("div"); x.append(el("span", "sname", k)); g.forEach(n => x.append(geneChip(n, key.has(n) ? "key" : ""), document.createTextNode(" "))); d.append(x); td4.append(d); });
     const mbs = Object.entries(f.markers_by_sample || {});
     if (mbs.length) { const ps = el("div", "persample"); mbs.forEach(([s, g]) => { const d = el("div"); d.append(el("span", "sname", s)); g.forEach(x => d.append(geneChip(x), document.createTextNode(" "))); ps.append(d); }); td4.append(ps); }
+    if (f.spatial) {   // neighbors by alias, as the ids say little to a reader
+      const d = el("div", "persample"), x = el("div"); x.append(el("span", "sname", "next to"));
+      f.spatial.neighbors.forEach((n, i) => { const o = D.factors.find(y => y.id === n.factor), s = el("span", null, (i ? ", " : "") + n.factor + (o && o.label ? " " + o.alias : "") + " \u00d7" + n.fold); s.title = "enrichment around this factor; " + n.listed_by + " factor(s) list this neighbor" + (n.samples[1] > 1 ? "; in " + n.samples[0] + " of " + n.samples[1] + " samples" : ""); x.append(s); });
+      if (!f.spatial.neighbors.length) x.append(el("span", "muted", "no enriched neighbor"));
+      d.append(x);
+      if (f.spatial.clustering != null) { const y = el("div"); y.append(el("span", "sname", "clustering"), el("span", null, "\u00d7" + f.spatial.clustering)); d.append(y); }
+      td4.append(d);
+    }
     if (D.dot && f.markers.length) { const b = el("button", "linkbtn", "Show markers in dotplot"); b.type = "button"; b.addEventListener("click", () => dotForFactor(f)); td4.append(b); }
     tr.append(td1, td2, td3, td4); return tr;
   }
@@ -1438,7 +1708,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     order.forEach(i => {
       const f = F[i], r = rowEl.get(f.id);
       const ok = (!st || f.status === st) && (!kd || (f.label && f.kind === kd)) && (!cp || compOf(f) === cp) && (!ds || f.distribution === ds)
-        && (!alt || f.alternatives.length) && (!q || (searchText(f) + " " + f.markers.join(" ").toLowerCase()).indexOf(q) >= 0);
+        && (!alt || f.alternatives.length) && (!q || (searchText(f) + " " + f.markers.concat(f.specific, f.coexpressed).join(" ").toLowerCase()).indexOf(q) >= 0);
       r.hidden = !ok; if (ok) shown++; tb.append(r);
     });
     $("#fcount").textContent = "Showing " + shown + " of " + nF + " factors";
@@ -1806,7 +2076,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     add("Organism", M.organism); add("Tissue context", M.tissues.join("; "));
     add("LLM", M.dry_run ? "none (dry run)" : M.api_type + " · " + M.model + " · effort " + M.effort); add("Prompt version", M.prompt_version);
     add("Annotation mode", M.annotation_mode); add("Candidate labels", M.n_candidates ? M.n_candidates + (M.closed ? " (closed list)" : " (suggestions)") : "none");
-    add("Marker genes per factor", "top " + M.top_n + " by " + M.primary_rank + " and by " + M.secondary_rank + ", interleaved");
+    add("Marker genes per factor", M.ranking); add("Evidence computed from", M.counts); if (M.near_empty.length) add("Nearly empty factors", M.near_empty.length + " of " + F.length + ": " + M.near_empty.join(", "));
     add("LLM request/response files", M.llm_dir); add("Generated", M.date);
     const tb = $("#calls tbody");
     if (!D.calls.length) { const tr = el("tr"), td = el("td", "muted", "No LLM calls (dry run). Prompts were written to " + M.llm_dir + "."); td.colSpan = 6; tr.append(td); tb.append(tr); }
@@ -1861,6 +2131,9 @@ def annotate_factors_with_llm(_args):
     io.add_argument("--model", type=str, help="Factor model matrix TSV (gene x factor); default: <prefix>-model.tsv")
     io.add_argument("--de", type=str, help="Bulk DE TSV (gene, factor, Chi2, FoldChange, ...); default: "
                                            "<prefix>-bulk-de.tsv or <prefix>-de.tsv; computed from --model if absent")
+    io.add_argument("--pseudobulk", type=str, help="Single sample: counts decoded to each factor (gene x factor TSV); "
+                                                   "default: <prefix>-pixel-pseudobulk.tsv.gz if present, else the "
+                                                   "factor model is used")
     io.add_argument("--rgb", type=str, help=f"Factor colours (cartloader rgb.tsv, as shown in CartoScope); default: "
                                             f"<prefix>{RGB_SUFFIX} if present")
     io.add_argument("--out", type=str, help=f"Output alias TSV (index, alias); default: <prefix>{ALIAS_SUFFIX}. The "
@@ -1886,12 +2159,21 @@ def annotate_factors_with_llm(_args):
     aux.add_argument("--candidate-cache-dir", default="~/.cache/cartloader/llm_candidates",
                      help="Cache of candidate lists for --candidates auto (default: ~/.cache/cartloader/llm_candidates)")
     aux.add_argument("--candidate-effort", default="low", help="Reasoning effort for --candidates auto (default: low)")
-    aux.add_argument("--primary-rank", default="Chi2", help="Primary ranking column (default: Chi2)")
-    aux.add_argument("--secondary-rank", default="FoldChange", help="Secondary ranking column (default: FoldChange)")
-    aux.add_argument("--top-n", type=int, default=10, help="Top genes per ranking column (default: 10)")
+    aux.add_argument("--primary-rank", help="Rank marker genes by this column of the DE table instead of by expression x "
+                                            "enrichment (Chi2 when only --secondary-rank is given)")
+    aux.add_argument("--secondary-rank", help="Second DE column, interleaved with the first (default with "
+                                              "--primary-rank: FoldChange)")
+    aux.add_argument("--top-n", type=int, default=10, help="N: 2N marker genes, N specific and N co-expressed genes per "
+                                                           "factor; with --primary-rank, N per ranking column (default: 10)")
     aux.add_argument("--min-marker-gene-count", type=int, default=5,
                      help="Factors with fewer marker genes are left Unresolved without an API call (default: 5)")
     aux.add_argument("--no-specificity", action="store_true", help="Omit per-gene specificity (needs the model matrix)")
+    aux.add_argument("--no-marker-check", action="store_true", help="Keep low-confidence labels whose typical markers are "
+                                                                    "not enriched in the decoded counts, instead of "
+                                                                    f"setting them to {UNRESOLVED}")
+    aux.add_argument("--spatial", action="store_true", help="Add where the factors lie to the evidence: the factors "
+                     "next to each one, and how clustered it is. Reads the hexagon, cell or square-bin PMTiles of the "
+                     "model (named in the catalog.yaml next to --prefix, or in each sample's folder). Needs --prefix")
     aux.add_argument("--no-sample-markers", action="store_true", help="Multi-sample: omit per-sample marker genes")
     aux.add_argument("--max-factors-per-call", type=int, default=0,
                      help="Factors per LLM call; 0 = all factors in one call (default). A call whose answer overflows "
@@ -1926,7 +2208,19 @@ def annotate_factors_with_llm(_args):
         args.model = args.model or first_existing(args.prefix, MODEL_SUFFIXES)
         args.de = args.de or first_existing(args.prefix, DE_SUFFIXES)
         args.rgb = args.rgb or first_existing(args.prefix, (RGB_SUFFIX,))
+        args.pseudobulk = args.pseudobulk or first_existing(args.prefix, DECODED_SUFFIXES)
         args.out = args.out or args.prefix + ALIAS_SUFFIX
+        args.spatial_dir = os.path.dirname(os.path.abspath(args.prefix))
+    if args.pseudobulk and args.model and os.path.realpath(args.pseudobulk) == os.path.realpath(args.model):
+        args.pseudobulk = None   # the model is the pseudobulk itself: nothing to compare it with
+    if args.spatial:
+        if not args.prefix:
+            parser.error("--spatial needs --prefix")
+        try:
+            import mapbox_vector_tile, pmtiles  # noqa: E401, F401
+        except ImportError as e:
+            log.error("--spatial needs the Python packages pmtiles and mapbox-vector-tile (%s)", e)
+            sys.exit(1)
     if not (args.model or args.de):
         parser.error(f"no factor model or DE table: pass --prefix (looked for {MODEL_SUFFIXES} and {DE_SUFFIXES}), "
                      "--model or --de")
@@ -1948,6 +2242,7 @@ def annotate_factors_with_llm(_args):
     if len(samples) == 1:
         log.info("Only one sample (%s); annotating as a single-sample dataset", samples[0]["name"])
         args.tissue = args.tissue or samples[0]["tissue"]
+        args.spatial_dir = samples[0]["dir"]
         samples = []
     if not samples and not args.tissue:
         parser.error("--tissue is required for a single-sample dataset")
@@ -1965,7 +2260,8 @@ def annotate_factors_with_llm(_args):
             args.candidates = [generate_candidates(args, bundle.tissues, stem + ".candidates.json")]
     candidates = load_candidates(args.candidates, bundle.genes) if args.candidates else []
     usable = [p for p in bundle.profiles if len(p["marker_genes"]) >= args.min_marker_gene_count]
-    ctx = prompt_context(usable, samples, bundle.tissues, candidates, args.organism, args.mode, args.closed)
+    ctx = prompt_context(usable, samples, bundle.tissues, candidates, args.organism, args.mode, args.closed,
+                         bundle.marker_notes)
     reqs = [build_request(ctx, b, f"batch{i:02d}")
             for i, b in enumerate(make_batches(usable, args.max_factors_per_call), 1)]
     log.info("%d factors (%d with enough marker genes), %s, %d candidate labels, %s",
@@ -1998,7 +2294,9 @@ def annotate_factors_with_llm(_args):
                 summaries += got["summaries"]
                 calls += got["calls"]
 
-    table = to_annotations(bundle.profiles, usable, raw, {c["label"] for c in candidates},
+    check = {} if args.no_marker_check else check_typical_markers(bundle, raw)
+    raw = apply_marker_check(raw, check)
+    table = to_annotations(bundle.profiles, usable, raw, {c["label"] for c in candidates}, check=check,
                            pending="dry run: no LLM call" if args.dry_run else None)
     if not args.dry_run:
         table.to_csv(stem + ".annotations.tsv", sep="\t", index=False)
@@ -2014,8 +2312,8 @@ def annotate_factors_with_llm(_args):
                 "annotation_mode": args.mode, "n_candidates": len(candidates), "closed": args.closed,
                 "dry_run": args.dry_run, "prefix": args.prefix, "stem": os.path.basename(stem),
                 "model_file": args.model, "de_file": args.de or "computed from the factor model", "rgb_file": args.rgb,
-                "llm_dir": llm_dir, "top_n": args.top_n, "primary_rank": args.primary_rank,
-                "secondary_rank": args.secondary_rank,
+                "llm_dir": llm_dir, "ranking": bundle.ranking,
+                "spatial": any("spatial" in p["evidence"] for p in bundle.profiles), "counts": bundle.counts, "near_empty": bundle.near_empty,
                 "command": "cartloader annotate_factors_with_llm " + " ".join(shlex.quote(a) for a in _args)}
         colors = read_rgb(args.rgb) if args.rgb else {}
         missing = [p["factor"] for p in bundle.profiles if p["factor"] not in colors]

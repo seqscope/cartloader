@@ -1,5 +1,6 @@
 import os, sys, argparse, subprocess, inspect, csv, shlex
 import yaml
+from cartloader.utils.spatial_evidence import spatial_file
 from cartloader.utils.utils import create_custom_logger
 
 logger = create_custom_logger(__name__)
@@ -17,14 +18,15 @@ def parse_arguments(_args):
                                                    '--deep when --sample-sheet gives every sample a tissue')
     parser.add_argument('--organism', type=str, required=True, help='Organism/species name (passed to the annotation prompt)')
     parser.add_argument('--api-type', type=str, default='claude', help='Generative-AI API type (default: claude)')
-    parser.add_argument('--model', type=str, help='Model name (default: claude-opus-4-8; with --deep, the default of '
-                                                  'annotate_factors_with_llm)')
+    parser.add_argument('--model', type=str, help='Model name (default: that of the annotator for --api-type)')
     parser.add_argument('--threads', type=int, default=1, help='Threads for annotation (default: 1)')
     # deep annotation (annotate_factors_with_llm instead of annotate_bulk_de_with_ai)
     parser.add_argument('--deep', action='store_true', help='Annotate with annotate_factors_with_llm: all factors of a model '
                         'in one deep-reasoning LLM call, with alternative interpretations and an HTML report '
                         '(<factor>-alias-ai.html), instead of one annotate_bulk_de_with_ai call per factor')
     parser.add_argument('--effort', type=str, default='high', help='--deep: reasoning effort (default: high)')
+    parser.add_argument('--spatial', action='store_true', help='--deep: add where the factors lie (neighboring factors, clustering) '
+                        'to the evidence, from the hexagon, cell or square-bin PMTiles named in the catalogs')
     parser.add_argument('--sample-sheet', type=str, help='--deep, multi-sample: TSV with `id` and `tissue` columns giving each '
                         "sample's tissue (pan-tissue runs); samples without one fall back to --tissue")
     # multi-sample
@@ -68,8 +70,9 @@ def read_tissues(path):
 def bulk_cmd(cat_dir, de, alias_path, args):
     """annotate_bulk_de_with_ai on one factor model of a catalog: one LLM call per factor, from its DE table."""
     return (f"cartloader annotate_bulk_de_with_ai --de {shlex.quote(os.path.join(cat_dir, de))} "
-            f"--out {shlex.quote(alias_path)} --api-type {args.api_type} --model-name {args.model or 'claude-opus-4-8'} "
-            f"--template-args {shlex.quote(f'tissue={args.tissue}')} {shlex.quote(f'organism={args.organism}')} "
+            f"--out {shlex.quote(alias_path)} --api-type {args.api_type} "
+            + (f"--model-name {args.model} " if args.model else "")
+            + f"--template-args {shlex.quote(f'tissue={args.tissue}')} {shlex.quote(f'organism={args.organism}')} "
             f"--threads {args.threads}")
 
 
@@ -91,6 +94,8 @@ def deep_cmd(cat_dir, factor_id, factor, alias_path, args, tissue=None, sample_s
         cmd.append(f"--model-name {args.model}")
     if args.overwrite:  # a redo asks the model again, even when the request matches a saved response
         cmd.append("--no-reuse")
+    if args.spatial:
+        cmd.append("--spatial")
     if tissue:  # one sample folder: annotate it on its own, even if sample directories sit next to it
         cmd.append(f"--single-sample --tissue {shlex.quote(tissue)}")
     else:
@@ -180,6 +185,8 @@ def anno_cartload_folder(_args):
 
     if args.cartl_dir and args.s3_dir:
         raise ValueError("Specify either --cartl-dir or --s3-dir, not both.")
+    if args.spatial and not args.deep:
+        raise ValueError("--spatial needs --deep")
     tissues = read_tissues(args.sample_sheet) if args.deep else {}
     if not args.tissue and not (args.deep and args.multi_sample and tissues):
         raise ValueError("--tissue is required (with --deep --multi-sample, a --sample-sheet with a `tissue` column "
@@ -226,7 +233,8 @@ def anno_cartload_folder(_args):
         if any(k in factor for k in skip_keys(args)):
             continue
         keys = ("de", "model", "post", "rgb") if args.deep else ("de",)
-        for rel in dict.fromkeys(factor.get(k) for k in keys if factor.get(k)):
+        spatial = [spatial_file(factor.get("pmtiles"))] if args.spatial else []
+        for rel in dict.fromkeys(f for f in [factor.get(k) for k in keys] + spatial if f):
             logger.info(f"Downloading {rel}")
             s3.download_file(Bucket=bucket, Key=f"{prefix}/{rel}", Filename=os.path.join(tmp, rel))
 

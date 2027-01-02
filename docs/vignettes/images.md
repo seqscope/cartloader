@@ -407,7 +407,9 @@ An image that will not import (for example a damaged OME-TIFF) stops the run in 
     - Repeating the command with an extra `--image` does nothing: the done flag `OUT/mk/images.<id>.done` already exists and does not notice a new image.
     - Deleting that flag makes the whole images stage run again. The stage appends the catalog line of every image to `catalog.yaml` again, so the images that were already there end up listed twice.
 
-    No tested procedure for this case is documented ([Known Gaps](../faq/known_gaps.md#images)). `--restart` rebuilds everything and is the only route that is known to give a clean catalog.
+    If the output is already on S3 and you have the image as an aligned PMTiles file, [`update_deployed --image`](../reference/update_deployed.md#adding-or-replacing-images) adds or replaces it there.
+
+    Otherwise, no tested procedure for this case is documented ([Known Gaps](../faq/known_gaps.md#images)). `--restart` rebuilds everything and is the only route that is known to give a clean catalog.
 
 To share the result, see [Share and Publish](./publish.md). What else a run writes is described in [Understanding Your Results](./results.md).
 
